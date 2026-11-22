@@ -26,6 +26,7 @@ export const AuthProvider = ({ children }) => {
     const [currentUser, setCurrentUser] = useState(null);
     const [currentFarm, setCurrentFarm] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [deletedNotice, setDeletedNotice] = useState(null);
 
     // ── Forced logout handler (fired by apiClient when refresh fails) ──────────
     const handleForcedLogout = useCallback(() => {
@@ -34,10 +35,43 @@ export const AuthProvider = ({ children }) => {
         setIsAuthenticated(false);
     }, []);
 
+    // ── Deleted user / farm handler (Sections 3.2 & 4.1) ──────────────────────
+    const handleResourceDeleted = useCallback((e) => {
+        const detail = e?.detail || {};
+        setDeletedNotice({
+            type: detail.type || 'farm',
+            message: detail.message || 'The requested contents have been deleted and are no longer available.',
+        });
+
+        if (detail.type === 'farm') {
+            setCurrentUser((prevUser) => {
+                if (!prevUser) return prevUser;
+                const targetId = detail.farmId;
+                const remaining = targetId
+                    ? (prevUser.farms || []).filter((f) => f.id !== targetId)
+                    : (prevUser.farms || []);
+                setCurrentFarm((prevFarm) => {
+                    if (!targetId || prevFarm?.id === targetId) {
+                        const nextFarm = remaining[0] || null;
+                        if (nextFarm) localStorage.setItem('farm360_current_farm', nextFarm.id);
+                        else localStorage.removeItem('farm360_current_farm');
+                        return nextFarm;
+                    }
+                    return prevFarm;
+                });
+                return { ...prevUser, farms: remaining };
+            });
+        }
+    }, []);
+
     useEffect(() => {
         window.addEventListener('auth:logout', handleForcedLogout);
-        return () => window.removeEventListener('auth:logout', handleForcedLogout);
-    }, [handleForcedLogout]);
+        window.addEventListener('auth:resource-deleted', handleResourceDeleted);
+        return () => {
+            window.removeEventListener('auth:logout', handleForcedLogout);
+            window.removeEventListener('auth:resource-deleted', handleResourceDeleted);
+        };
+    }, [handleForcedLogout, handleResourceDeleted]);
 
     // ── Restore session on app startup ────────────────────────────────────────
     useEffect(() => {
@@ -276,10 +310,27 @@ export const AuthProvider = ({ children }) => {
         updateProfile: updateUserProfile,
         completeFirstLogin,
         setCurrentUser, // exposed so components can update avatar/name without re-fetching
+        deletedNotice,
+        clearDeletedNotice: () => setDeletedNotice(null),
     };
 
     return (
         <AuthContext.Provider value={value}>
+            {deletedNotice && (
+                <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[9999] max-w-xl w-[92%] bg-red-600 text-white px-5 py-3.5 rounded-2xl shadow-2xl flex items-center justify-between gap-4 border border-red-400">
+                    <div className="text-sm font-medium">
+                        <span className="font-bold mr-1.5">⚠️ Contents Not Available:</span>
+                        {deletedNotice.message}
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setDeletedNotice(null)}
+                        className="text-white/90 hover:text-white font-bold text-lg leading-none px-2 py-0.5 rounded-lg hover:bg-red-700"
+                    >
+                        &times;
+                    </button>
+                </div>
+            )}
             {children}
         </AuthContext.Provider>
     );

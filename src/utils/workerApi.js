@@ -6,7 +6,7 @@
  * Returns { data, error } — never throws.
  */
 
-import { tokenStore } from './apiClient';
+import { tokenStore, handleDeletedResourceResponse } from './apiClient';
 
 const WORKER_SERVICE_URL = import.meta.env.VITE_WORKER_SERVICE_URL || '';
 
@@ -25,6 +25,7 @@ const call = async (method, path, body) => {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+            handleDeletedResourceResponse(data);
             return {
                 data: null,
                 error: data.error || `Error ${res.status}`,

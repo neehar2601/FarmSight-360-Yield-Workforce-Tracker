@@ -231,6 +231,18 @@ const WorkerModal = ({ worker, farmId, onClose, onSaved }) => {
                                 <label className="block text-sm font-semibold text-gray-600 mb-1">Daily Wage on Farm (₹)</label>
                                 <input type="number" min="0" step="0.01" value={form.per_day_salary} onChange={set('per_day_salary')} className="w-full border rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-green-500" placeholder="e.g. 600" />
                             </div>
+                            {editing && parseFloat(form.per_day_salary || 0) !== parseFloat(worker.per_day_salary || 0) && (
+                                <div className="col-span-2 bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-900 space-y-1">
+                                    <p className="font-bold">⚠️ Wage Rate Change Notice</p>
+                                    <p>
+                                        Changing daily wage from <strong>{fmtCurr(worker.per_day_salary)}</strong> to{' '}
+                                        <strong>{fmtCurr(form.per_day_salary)}</strong> applies going forward from today ({today()}).
+                                        {worker.settled_through || worker.last_payout_date
+                                            ? ` All settled days up to ${fmtDate(worker.settled_through || worker.last_payout_date)} and prior attendance remain locked at their historical rates.`
+                                            : ' All past attendance days before today remain priced at their previous rate.'}
+                                    </p>
+                                </div>
+                            )}
                             <div>
                                 <label className="block text-sm font-semibold text-gray-600 mb-1">Location / Village</label>
                                 <input value={form.location} onChange={set('location')} className="w-full border rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-green-500" placeholder="e.g. Mysuru" />
@@ -666,12 +678,21 @@ const LoanSettlementModal = ({ worker, farmId, onClose, onRecorded }) => {
     );
 };
 
-// ─── PayoutModal ──────────────────────────────────────────────────────────────
+// ─── PayoutModal (Section 3.3: Settle-and-Lock + Carryforward Payout) ────────
 const PayoutModal = ({ worker, farmId, onClose, onPaid }) => {
-    const [payoutAmount, setPayoutAmount] = useState(worker.unpaid_carryforward_salary || 0);
-    const [loanDeduct, setLoanDeduct] = useState(
-        Math.min(worker.loan_balance || 0, worker.unpaid_carryforward_salary || 0)
-    );
+    const totalOwed = parseFloat(worker.unpaid_carryforward_salary || 0);
+    const periodGross = worker.unsettled_gross !== undefined
+        ? parseFloat(worker.unsettled_gross || 0)
+        : (worker.since_last_payout_days ?? worker.total_days_worked ?? 0) * parseFloat(worker.per_day_salary || 0);
+    const periodBonus = parseFloat(worker.bonus_since_settlement || 0);
+    const carryIn = worker.carry_in !== undefined
+        ? parseFloat(worker.carry_in || 0)
+        : Math.max(0, totalOwed - periodGross - periodBonus);
+
+    const initialLoanDeduct = Math.min(parseFloat(worker.loan_balance || 0), totalOwed);
+    const [loanDeduct, setLoanDeduct] = useState(initialLoanDeduct);
+    const [cashPaid, setCashPaid] = useState(Math.max(0, totalOwed - initialLoanDeduct));
+    const [customCashEdited, setCustomCashEdited] = useState(false);
     const [extraAdvance, setExtraAdvance] = useState(0);
     const [paymentDate, setPaymentDate] = useState(today());
     const [paymentMode, setPaymentMode] = useState('CASH');
@@ -679,17 +700,29 @@ const PayoutModal = ({ worker, farmId, onClose, onPaid }) => {
     const [loading, setLoading] = useState(false);
     const [err, setErr] = useState('');
 
-    // Net cash = salary paid - loan deducted + extra given
-    const netPayable = Math.max(0, parseFloat(payoutAmount || 0) - parseFloat(loanDeduct || 0))
-                     + parseFloat(extraAdvance || 0);
+    const deductNum = Math.min(Math.max(0, parseFloat(loanDeduct || 0)), parseFloat(worker.loan_balance || 0), totalOwed);
+    const netPayable = Math.max(0, totalOwed - deductNum);
+    const cashPaidNum = Math.min(Math.max(0, parseFloat(cashPaid || 0)), netPayable);
+    const carryOut = Math.max(0, Math.round((netPayable - cashPaidNum) * 100) / 100);
+    const totalCashHandedOver = cashPaidNum + Math.max(0, parseFloat(extraAdvance || 0));
+
+    const handleLoanDeductChange = (val) => {
+        setLoanDeduct(val);
+        const d = Math.min(Math.max(0, parseFloat(val || 0)), parseFloat(worker.loan_balance || 0), totalOwed);
+        const nextNet = Math.max(0, totalOwed - d);
+        if (!customCashEdited) {
+            setCashPaid(nextNet);
+        } else if (parseFloat(cashPaid || 0) > nextNet) {
+            setCashPaid(nextNet);
+        }
+    };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        const amt = parseFloat(payoutAmount || 0);
-        const deduct = parseFloat(loanDeduct || 0);
+        const extra = Math.max(0, parseFloat(extraAdvance || 0));
 
-        if (amt <= 0 && deduct <= 0) {
-            setErr('Payout amount or loan deduction must be greater than zero');
+        if (cashPaidNum <= 0 && deductNum <= 0 && extra <= 0) {
+            setErr('Cash paid, loan deduction, or extra advance must be greater than zero');
             return;
         }
 
@@ -697,9 +730,9 @@ const PayoutModal = ({ worker, farmId, onClose, onPaid }) => {
         const { data, error } = await processPayout({
             worker_id: worker.id,
             farm_id: farmId,
-            amount: amt,
-            loan_deducted: deduct,
-            extra_advance: parseFloat(extraAdvance || 0),
+            amount: cashPaidNum, // Actual cash paid (fixes double-deduction bug)
+            loan_deducted: deductNum,
+            extra_advance: extra,
             payment_date: paymentDate,
             payment_mode: paymentMode,
             notes,
@@ -710,13 +743,16 @@ const PayoutModal = ({ worker, farmId, onClose, onPaid }) => {
         onPaid(data);
     };
 
+    const settledThroughDate = worker.settled_through || worker.last_payout_date || null;
+    const todayUnmarkedWarning = paymentDate === today() && !worker.today_status;
+
     return (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 max-h-[92vh] overflow-y-auto">
                 <div className="flex justify-between items-center pb-4 border-b">
                     <div>
                         <h2 className="text-xl font-bold text-gray-800">💰 Pay Salary to {worker.name}</h2>
-                        <p className="text-xs text-gray-500">Unpaid Carryforward Salary Settlement</p>
+                        <p className="text-xs text-gray-500">Closes cycle through payment date &amp; carries forward any unpaid balance</p>
                     </div>
                     <button onClick={onClose} className="text-gray-400 hover:text-gray-700 text-2xl leading-none">&times;</button>
                 </div>
@@ -724,80 +760,93 @@ const PayoutModal = ({ worker, farmId, onClose, onPaid }) => {
                 <form onSubmit={handleSubmit} className="mt-4 space-y-4">
                     {err && <p className="text-red-600 text-sm bg-red-50 rounded-xl p-3">{err}</p>}
 
+                    {todayUnmarkedWarning && (
+                        <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-3 text-xs">
+                            ⚠️ <strong>Today&apos;s attendance isn&apos;t marked yet.</strong> Settling on {paymentDate} will lock attendance on or before {paymentDate}.
+                        </div>
+                    )}
+
                     {/* Period breakdown summary */}
                     <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-xs space-y-2">
-                        {/* Header: last settlement date */}
                         <div className="flex items-center justify-between pb-1.5 border-b border-emerald-200">
                             <span className="font-semibold text-emerald-700">
-                                {worker.last_payout_date ? '📅 Last Settlement' : '📅 Since Joining'}
+                                {settledThroughDate ? '📅 Settled Through' : '📅 Since Joining'}
                             </span>
                             <span className="font-bold text-emerald-900">
-                                {worker.last_payout_date
-                                    ? new Date(worker.last_payout_date + 'T00:00:00').toLocaleDateString('en-IN')
+                                {settledThroughDate
+                                    ? new Date(settledThroughDate + 'T00:00:00').toLocaleDateString('en-IN')
                                     : 'First payout'}
                             </span>
                         </div>
 
-                        {/* Days worked since last payout */}
                         <div className="flex justify-between">
-                            <span className="text-emerald-800">Days worked since then:</span>
+                            <span className="text-emerald-800">Unsettled days worked:</span>
                             <span className="font-bold text-emerald-900">{worker.since_last_payout_days ?? worker.total_days_worked} days</span>
                         </div>
 
-                        {/* Salary earned this period */}
                         <div className="flex justify-between">
-                            <span className="text-emerald-800">Salary for this period:</span>
-                            <span className="font-bold text-emerald-900">
-                                {fmtCurr((worker.since_last_payout_days ?? worker.total_days_worked) * worker.per_day_salary)}
-                            </span>
+                            <span className="text-emerald-800">Gross earned this period:</span>
+                            <span className="font-bold text-emerald-900">{fmtCurr(periodGross)}</span>
                         </div>
 
-                        {/* Carryforward from previous (only shown if last_payout_date exists) */}
-                        {worker.last_payout_date && (() => {
-                            const periodSalary = (worker.since_last_payout_days ?? 0) * worker.per_day_salary;
-                            const carryforward = Math.max(0, worker.unpaid_carryforward_salary - periodSalary);
-                            return carryforward > 0 ? (
-                                <div className="flex justify-between text-blue-700">
-                                    <span>Carryforward from last settlement:</span>
-                                    <span className="font-bold">{fmtCurr(carryforward)}</span>
-                                </div>
-                            ) : null;
-                        })()}
+                        {periodBonus !== 0 && (
+                            <div className="flex justify-between text-purple-700">
+                                <span>Bonuses / adjustments this period:</span>
+                                <span className="font-bold">{fmtCurr(periodBonus)}</span>
+                            </div>
+                        )}
 
-                        {/* Total due */}
+                        {carryIn > 0 && (
+                            <div className="flex justify-between text-blue-700">
+                                <span>Carry-in from last settlement:</span>
+                                <span className="font-bold">{fmtCurr(carryIn)}</span>
+                            </div>
+                        )}
+
                         <div className="flex justify-between pt-1.5 border-t border-emerald-200">
-                            <span className="text-emerald-800 font-semibold">Total Due (Unpaid Balance):</span>
-                            <span className="font-extrabold text-emerald-900 text-sm">{fmtCurr(worker.unpaid_carryforward_salary)}</span>
+                            <span className="text-emerald-800 font-semibold">Total Owed to Worker:</span>
+                            <span className="font-extrabold text-emerald-900 text-sm">{fmtCurr(totalOwed)}</span>
                         </div>
 
-                        {/* Outstanding loan */}
                         <div className="flex justify-between text-amber-700">
-                            <span>Outstanding Loan Owed:</span>
+                            <span>Outstanding Advance / Loan Owed:</span>
                             <span className="font-bold">{fmtCurr(worker.loan_balance)}</span>
+                        </div>
+
+                        <div className="flex justify-between text-emerald-900 font-semibold">
+                            <span>Net Payable (Total Owed − Loan Deducted):</span>
+                            <span className="font-bold">{fmtCurr(netPayable)}</span>
                         </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-4">
-                        <div className="col-span-2">
-                            <label className="block text-xs font-semibold text-gray-600 mb-1">Payout Settlement Amount (₹)</label>
-                            <input type="number" min="0" step="0.01" value={payoutAmount}
-                                onChange={(e) => setPayoutAmount(e.target.value)}
-                                className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none" />
-                        </div>
                         <div>
-                            <label className="block text-xs font-semibold text-gray-600 mb-1">Deduct from Loan (₹)</label>
-                            <input type="number" min="0" max={worker.loan_balance} step="0.01"
-                                value={loanDeduct} onChange={(e) => setLoanDeduct(e.target.value)}
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Deduct from Advance / Loan (₹)</label>
+                            <input type="number" min="0" max={Math.min(worker.loan_balance || 0, totalOwed)} step="0.01"
+                                value={loanDeduct} onChange={(e) => handleLoanDeductChange(e.target.value)}
                                 className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none" />
                         </div>
                         <div>
-                            <label className="block text-xs font-semibold text-gray-600 mb-1">Extra Cash Given to Worker (₹)</label>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Cash Paid Now (₹)</label>
+                            <input type="number" min="0" max={netPayable} step="0.01"
+                                value={cashPaid}
+                                onChange={(e) => { setCustomCashEdited(true); setCashPaid(e.target.value); }}
+                                className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none" />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Carry-out to Next Cycle (₹)</label>
+                            <div className="w-full bg-blue-50 border border-blue-200 rounded-xl px-3 py-2 text-sm font-bold text-blue-800">
+                                {fmtCurr(carryOut)}
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Extra Advance Given (₹)</label>
                             <input type="number" min="0" step="0.01" value={extraAdvance}
                                 onChange={(e) => setExtraAdvance(e.target.value)}
                                 placeholder="0"
                                 className="w-full border border-blue-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400 focus:outline-none" />
                             {parseFloat(extraAdvance) > 0 && (
-                                <p className="text-[10px] text-blue-600 mt-1">⚠️ Adds ₹{parseFloat(extraAdvance).toLocaleString('en-IN')} to worker's loan balance</p>
+                                <p className="text-[10px] text-blue-600 mt-1">⚠️ Adds ₹{parseFloat(extraAdvance).toLocaleString('en-IN')} to worker&apos;s loan balance</p>
                             )}
                         </div>
                         <div>
@@ -810,14 +859,15 @@ const PayoutModal = ({ worker, farmId, onClose, onPaid }) => {
                             </select>
                         </div>
                         <div>
-                            <label className="block text-xs font-semibold text-gray-600 mb-1">Payment Date</label>
-                            <input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)}
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Payment Date (Locks up to this date)</label>
+                            <input type="date" value={paymentDate} max={today()}
+                                onChange={(e) => setPaymentDate(e.target.value)}
                                 className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none" />
                         </div>
-                        <div>
-                            <label className="block text-xs font-semibold text-gray-600 mb-1">Net Cash Paid to Worker</label>
+                        <div className="col-span-2">
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Total Cash Handed to Worker Today</label>
                             <div className="w-full bg-emerald-100 border border-emerald-300 rounded-xl px-3 py-2 text-sm font-bold text-emerald-800">
-                                {fmtCurr(netPayable)}
+                                {fmtCurr(totalCashHandedOver)}
                             </div>
                         </div>
                         <div className="col-span-2">

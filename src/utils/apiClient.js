@@ -32,6 +32,33 @@ export const tokenStore = {
     },
 };
 
+/**
+ * Notify the UI when a user account or farm has been deleted/archived while a
+ * 15-minute JWT was still active in another tab (Sections 3.2 & 4.1).
+ */
+export const handleDeletedResourceResponse = (data) => {
+    if (!data || !data.code) return;
+    if (data.code === 'USER_DELETED') {
+        tokenStore.clear();
+        localStorage.removeItem('farm360_current_farm');
+        window.dispatchEvent(new CustomEvent('auth:resource-deleted', {
+            detail: {
+                type: 'user',
+                message: data.error || 'This account and its contents have been deleted and are no longer available.',
+            },
+        }));
+        window.dispatchEvent(new Event('auth:logout'));
+    } else if (data.code === 'FARM_DELETED') {
+        window.dispatchEvent(new CustomEvent('auth:resource-deleted', {
+            detail: {
+                type: 'farm',
+                farmId: data.farm_id || null,
+                message: data.error || 'This farm has been archived or deleted and its contents are no longer available.',
+            },
+        }));
+    }
+};
+
 // ── Core fetch wrapper ────────────────────────────────────────────────────────
 
 let isRefreshing = false;
@@ -98,6 +125,7 @@ const request = async (path, options = {}, _retry = false) => {
     const data = contentType.includes('application/json') ? await res.json() : null;
 
     if (!res.ok) {
+        handleDeletedResourceResponse(data);
         const message = data?.error || `Request failed with status ${res.status}`;
         throw new Error(message);
     }

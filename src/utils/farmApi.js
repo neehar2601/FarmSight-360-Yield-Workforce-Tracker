@@ -6,7 +6,7 @@
  * Returns { data, error } — never throws.
  */
 
-import { tokenStore } from './apiClient';
+import { tokenStore, handleDeletedResourceResponse } from './apiClient';
 
 const FARM_SERVICE_URL = import.meta.env.VITE_FARM_SERVICE_URL || '';
 
@@ -24,7 +24,10 @@ const call = async (method, path, body) => {
             body: body ? JSON.stringify(body) : undefined,
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) return { data: null, error: data.error || `Error ${res.status}`, code: data.code, existing: data.existing };
+        if (!res.ok) {
+            handleDeletedResourceResponse(data);
+            return { data: null, error: data.error || `Error ${res.status}`, code: data.code, existing: data.existing };
+        }
         return { data, error: null };
     } catch (err) {
         return { data: null, error: err.message || 'Network error' };
