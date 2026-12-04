@@ -11,12 +11,10 @@ The `farm360_frontend` application (`:5173` dev / `:80` via Caddy) is the primar
 2. **Crops, Duplicate Crop Detection & Multi-Harvest Grading (`CropsPage.jsx`)**:
    - **Case-Insensitive Duplicate Crop Prompt**: Planting a crop that already exists on the active farm (e.g., `Tomato` vs `tomato`) triggers a modal offering to either **Discard** or **Append to Existing Crop** (automatically adding the new acreage and logging planting material usage against the existing crop).
    - Supports seasonal & perennial crops, weight (`kg`, `quintal`, `ton`) and count (`pieces`, `count`, `nos`) harvest units, grade segregation (`Grade A/B/C/Reject`), and sales tracking.
-3. **Shared Workforce Directory, Attendance & Payroll (`WorkersPage.jsx`)**:
-   - **Shareable Worker IDs (`W-...`) & Location**: Every worker card displays its universal `worker_code` badge and location.
-   - **Two-Tab Add / Link Worker Modal**:
-     - **➕ Create New Worker**: Registers a new worker and automatically detects duplicate phone numbers (`409 WORKER_EXISTS`), offering a one-click **Link to This Farm** prompt.
-     - **🔗 Find & Link Shared Worker**: Searches the cross-farm shared worker directory (`GET /workers/directory`) by **Phone**, **Worker ID (`W-...`)**, or **Location**, and links the worker to the current farm (`POST /workers/link`) with a farm-specific **Role** and **Daily Wage**.
-   - **Attendance Calendar & Settlement Lock**: Persists selected attendance month across reloads and locks attendance cells on or before a worker's `last_payout_date`.
+3. **Per-Farm Workforce, Attendance & Settle-and-Lock Payroll (`WorkersPage.jsx`)**:
+   - **Isolated Per-Farm Workers**: Each farm manages its own private worker roster (name, role, phone, daily wage, location, skills) without cross-farm blocking or data exposure.
+   - **Wage Change Notice & Settle-and-Lock Payouts**: Editing a worker's daily wage applies going forward from today without repricing past days; payouts advance `settled_through`, locking prior attendance cells and carrying unpaid balances forward.
+   - **Attendance Calendar & Settlement Lock**: Persists selected attendance month across reloads and locks attendance cells on or before a worker's `settled_through` / `last_payout_date`.
 4. **Inventory, Crop Care & Unified Finance (`InventoryPage.jsx`, `FinancePage.jsx`)**:
    - Stock purchases, crop care applications, low-stock alerts, and unified P&L combining crop revenue, inventory expenses, worker payouts, and synced Service Provider invoices.
 5. **Service Provider Marketplace & Portal (`/sp/*`)**:
