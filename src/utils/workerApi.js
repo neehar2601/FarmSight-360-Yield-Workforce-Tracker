@@ -49,30 +49,18 @@ export const getWorkers = (farmId) =>
 export const getInactiveWorkers = (farmId) =>
     call('GET', `/workers/inactive?farm_id=${farmId}`);
 
-/** Add a new worker */
+/** Add a new per-farm worker */
 export const createWorker = (body) => call('POST', '/workers', body);
 
-/** Search shared worker directory by phone, worker code, or location */
-export const searchWorkerDirectory = (farmId, { phone, code, location } = {}) => {
-    const params = new URLSearchParams({ farm_id: farmId });
-    if (phone) params.append('phone', phone);
-    if (code) params.append('code', code);
-    if (location) params.append('location', location);
-    return call('GET', `/workers/directory?${params}`);
-};
-
-/** Link an existing shared worker to this farm { farm_id, worker_id, worker_code, role, per_day_salary } */
-export const linkWorker = (body) => call('POST', '/workers/link', body);
-
-/** Update worker name/role/contact/salary/skills/location */
+/** Update worker name/role/contact/salary/skills/location on this farm */
 export const updateWorker = (id, body) => call('PUT', `/workers/${id}`, body);
 
 /** Archive (is_active:false) or re-activate (is_active:true) a worker on this farm */
 export const setWorkerStatus = (id, body) =>
     call('PATCH', `/workers/${id}/status`, body);
 
-/** Archive master worker record globally (only allowed when not active on any other farm) */
-export const archiveMasterWorker = (id, farmId) =>
+/** Archive a worker on this farm (history is preserved) */
+export const archiveWorker = (id, farmId) =>
     call('DELETE', `/workers/${id}?farm_id=${farmId}`);
 
 // ── Attendance ────────────────────────────────────────────────────────────────
