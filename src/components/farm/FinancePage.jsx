@@ -402,10 +402,18 @@ export default function FinancePage() {
             ? 'Untagged Work'
             : selectedCropObj ? `${selectedCropObj.name}${selectedCropObj.variety ? ` (${selectedCropObj.variety})` : ''}` : 'Selected Crop';
 
-    // Combine transactions: when a specific crop is selected, only show transactions belonging to that crop
+    // Combine transactions:
+    // - Farm Overview ('ALL'): Cash-flow ledger ONLY (exclude daily LABOR_WORK accruals and
+    //   MATERIAL_USE stock consumption because cash is already recorded via Worker Salary
+    //   Settlements/Advances and Inventory Purchases — prevents confusing double entries).
+    // - Specific Crop / Untagged: Cost-allocation ledger (includes LABOR_WORK & MATERIAL_USE
+    //   for that crop; excludes farm-wide worker salary payouts).
     const rawTransactions = selectedCrop === 'ALL'
-        ? [...(transactions || []), ...mappedWorkerTxs]
-        : [...(transactions || [])]; // Exclude farm-wide worker salary payouts when viewing a specific crop
+        ? [
+            ...(transactions || []).filter(t => t.tx_subtype !== 'LABOR_WORK' && t.tx_subtype !== 'MATERIAL_USE'),
+            ...mappedWorkerTxs,
+          ]
+        : [...(transactions || [])];
 
     const allTransactions = rawTransactions.sort((a, b) => new Date(b.date_col) - new Date(a.date_col));
 
@@ -1033,7 +1041,9 @@ export default function FinancePage() {
                                     )}
                                 </h2>
                                 <p className="text-xs text-gray-400 mt-0.5">
-                                    Income tagged with crop &amp; grade · Purchases &amp; usages tagged to crop
+                                    {selectedCrop === 'ALL'
+                                        ? 'Actual cash inflows & outflows (sales, purchases, machine rentals & worker payouts) · Select a crop above to view daily labor & material usage'
+                                        : 'Crop-level ledger · Sales, direct labor days, material usages & crop-tagged rentals'}
                                 </p>
                             </div>
                             <div className="flex gap-1">
