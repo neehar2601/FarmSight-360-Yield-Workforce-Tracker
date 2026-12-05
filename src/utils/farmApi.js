@@ -100,6 +100,8 @@ export const getFinanceSummary = (farmId, from, to, cropId) => {
     if (cropId && cropId !== 'ALL') params.append('crop_id', cropId);
     return call('GET', `/farm/finance/summary?${params}`);
 };
+export const createFarmExpense = (body) => call('POST', '/farm/finance/expenses', body);
+export const deleteFarmExpense = (id, farmId) => call('DELETE', `/farm/finance/expenses/${id}?farm_id=${farmId}`);
 export const getFinanceTransactions = (farmId, from, to, cropId) => {
     const params = new URLSearchParams({ farm_id: farmId });
     if (from) params.append('from', from);

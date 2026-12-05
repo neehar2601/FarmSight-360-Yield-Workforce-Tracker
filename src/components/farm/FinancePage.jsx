@@ -5,7 +5,9 @@ import {
     getFinanceTransactions,
     getCropFinanceSummary,
     getInventoryActivityBreakdown,
-    getActiveCrops
+    getActiveCrops,
+    createFarmExpense,
+    deleteFarmExpense,
 } from '../../utils/farmApi';
 import { getFinanceTransactions as getWorkerTransactions, getActivityBreakdown } from '../../utils/workerApi';
 
@@ -35,8 +37,251 @@ const SummaryCard = ({ label, value, color, icon, subtitle, subColor }) => (
     </div>
 );
 
+// ── Log Machine Rental / Hired Service Expense Modal ─────────────────────────
+const RENTAL_PRESETS = [
+    { label: '🚜 Harvester',        name: 'Harvester',         activity: 'HARVESTING', type: 'EQUIPMENT_RENTAL' },
+    { label: '🚜 Tractor / Tiller', name: 'Tractor / Tiller',  activity: 'TILLING',    type: 'EQUIPMENT_RENTAL' },
+    { label: '🥥 Dehusker Machine', name: 'Dehusker Machine',  activity: 'DEHUSKING',  type: 'EQUIPMENT_RENTAL' },
+    { label: '💦 Power Sprayer',    name: 'Power Sprayer',     activity: 'SPRAY',      type: 'EQUIPMENT_RENTAL' },
+    { label: '🚛 Transport',        name: 'Transport / Pickup',activity: 'TRANSPORT',  type: 'HIRED_SERVICE' },
+    { label: '🔧 Other Hired Work', name: '',                  activity: 'GENERAL',    type: 'HIRED_SERVICE' },
+];
+const RENTAL_UNITS = ['hours', 'days', 'acres', 'trips', 'kg', 'trees'];
+const RENTAL_ACTIVITIES = ['HARVESTING', 'PLUCKING', 'DEHUSKING', 'TILLING', 'SPRAY', 'TRANSPORT', 'GENERAL'];
+
+const LogExpenseModal = ({ farmId, crops, onClose, onSaved }) => {
+    const today = new Date().toISOString().split('T')[0];
+    const [sourceType, setSourceType] = useState('EQUIPMENT_RENTAL');
+    const [serviceName, setServiceName] = useState('');
+    const [providerName, setProviderName] = useState('');
+    const [pricingMode, setPricingMode] = useState('flat'); // 'flat' | 'rate'
+    const [amount, setAmount] = useState('');
+    const [quantity, setQuantity] = useState('');
+    const [unit, setUnit] = useState('hours');
+    const [unitRate, setUnitRate] = useState('');
+    const [cropId, setCropId] = useState('');
+    const [activityType, setActivityType] = useState('HARVESTING');
+    const [paymentMethod, setPaymentMethod] = useState('CASH');
+    const [paidDate, setPaidDate] = useState(today);
+    const [notes, setNotes] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState('');
+
+    const computedTotal = pricingMode === 'rate'
+        ? (parseFloat(quantity) > 0 && unitRate !== '' && parseFloat(unitRate) >= 0
+            ? Math.round(parseFloat(quantity) * parseFloat(unitRate) * 100) / 100
+            : null)
+        : (parseFloat(amount) > 0 ? Math.round(parseFloat(amount) * 100) / 100 : null);
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        setError('');
+        if (!serviceName.trim()) { setError('Enter the machine or service name (e.g. Harvester).'); return; }
+        if (!computedTotal || computedTotal <= 0) {
+            setError(pricingMode === 'rate' ? 'Enter valid quantity and rate.' : 'Enter a valid rent / expense amount.');
+            return;
+        }
+        setSaving(true);
+        const payload = {
+            farm_id: farmId,
+            source_type: sourceType,
+            service_name: serviceName.trim(),
+            provider_name: providerName.trim() || 'Direct Hire',
+            amount: computedTotal,
+            payment_method: paymentMethod,
+            paid_date: paidDate,
+            crop_id: cropId || null,
+            activity_type: activityType || null,
+            notes: notes.trim() || null,
+        };
+        if (pricingMode === 'rate') {
+            payload.quantity = parseFloat(quantity);
+            payload.unit = unit;
+            payload.unit_rate = parseFloat(unitRate);
+        }
+        const { error: err } = await createFarmExpense(payload);
+        setSaving(false);
+        if (err) { setError(err); return; }
+        onSaved();
+        onClose();
+    };
+
+    return (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={onClose}>
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-6 space-y-4" onClick={e => e.stopPropagation()}>
+                <div className="flex items-start justify-between">
+                    <div>
+                        <h2 className="text-xl font-bold text-gray-800">🚜 Log Machine Rental / Expense</h2>
+                        <p className="text-xs text-gray-400 mt-0.5">Record harvester, tractor, or friend&apos;s machine rent paid during season</p>
+                    </div>
+                    <button onClick={onClose} className="text-gray-400 hover:text-gray-700 text-2xl leading-none">&times;</button>
+                </div>
+
+                {error && <p className="text-red-600 text-sm bg-red-50 border border-red-200 rounded-xl p-3">{error}</p>}
+
+                <form onSubmit={handleSubmit} className="space-y-4">
+                    {/* Quick Presets */}
+                    <div>
+                        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Quick Select</p>
+                        <div className="flex flex-wrap gap-1.5">
+                            {RENTAL_PRESETS.map(p => (
+                                <button
+                                    key={p.label}
+                                    type="button"
+                                    onClick={() => {
+                                        if (p.name) setServiceName(p.name);
+                                        setActivityType(p.activity);
+                                        setSourceType(p.type);
+                                    }}
+                                    className={`text-xs px-2.5 py-1 rounded-lg font-semibold border transition-colors ${
+                                        serviceName === p.name && p.name
+                                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                            : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                                    }`}>
+                                    {p.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Machine / Service Name *</label>
+                            <input
+                                type="text" required placeholder="e.g. Harvester, Friend's Dehusker"
+                                value={serviceName} onChange={e => setServiceName(e.target.value)}
+                                className="w-full border-2 border-gray-200 focus:border-green-500 rounded-xl px-3 py-2 text-sm outline-none"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Owner / Vendor Name</label>
+                            <input
+                                type="text" placeholder="e.g. Ramesh (Friend)"
+                                value={providerName} onChange={e => setProviderName(e.target.value)}
+                                className="w-full border-2 border-gray-200 focus:border-green-500 rounded-xl px-3 py-2 text-sm outline-none"
+                            />
+                        </div>
+                    </div>
+
+                    {/* Pricing Mode */}
+                    <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-1.5 bg-gray-100 p-1 rounded-xl">
+                            <button type="button" onClick={() => setPricingMode('flat')}
+                                className={`py-1.5 rounded-lg text-xs font-bold ${pricingMode === 'flat' ? 'bg-white text-green-700 shadow-xs' : 'text-gray-600'}`}>
+                                ₹ Flat Rent Amount
+                            </button>
+                            <button type="button" onClick={() => setPricingMode('rate')}
+                                className={`py-1.5 rounded-lg text-xs font-bold ${pricingMode === 'rate' ? 'bg-white text-indigo-700 shadow-xs' : 'text-gray-600'}`}>
+                                ⚖️ Qty × Rate (Hours / Acres)
+                            </button>
+                        </div>
+
+                        {pricingMode === 'flat' ? (
+                            <div>
+                                <label className="block text-xs font-semibold text-gray-600 mb-1">Total Rent Paid (₹) *</label>
+                                <input
+                                    type="number" step="any" min="0" required placeholder="e.g. 2500"
+                                    value={amount} onChange={e => setAmount(e.target.value)}
+                                    className="w-full border-2 border-gray-200 focus:border-green-500 rounded-xl px-3 py-2 text-sm outline-none"
+                                />
+                            </div>
+                        ) : (
+                            <div className="grid grid-cols-3 gap-2">
+                                <div>
+                                    <label className="block text-xs font-semibold text-gray-600 mb-1">Quantity *</label>
+                                    <input
+                                        type="number" step="any" min="0" required placeholder="e.g. 4"
+                                        value={quantity} onChange={e => setQuantity(e.target.value)}
+                                        className="w-full border-2 border-gray-200 focus:border-indigo-400 rounded-xl px-3 py-2 text-sm outline-none"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-semibold text-gray-600 mb-1">Unit</label>
+                                    <select value={unit} onChange={e => setUnit(e.target.value)}
+                                        className="w-full border-2 border-gray-200 focus:border-indigo-400 rounded-xl px-2 py-2 text-sm outline-none bg-white">
+                                        {RENTAL_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-semibold text-gray-600 mb-1">Rate (₹/{unit}) *</label>
+                                    <input
+                                        type="number" step="any" min="0" required placeholder="e.g. 600"
+                                        value={unitRate} onChange={e => setUnitRate(e.target.value)}
+                                        className="w-full border-2 border-gray-200 focus:border-indigo-400 rounded-xl px-3 py-2 text-sm outline-none"
+                                    />
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Crop (Optional)</label>
+                            <select value={cropId} onChange={e => setCropId(e.target.value)}
+                                className="w-full border-2 border-gray-200 focus:border-green-500 rounded-xl px-3 py-2 text-sm outline-none bg-white">
+                                <option value="">Farm-wide / General</option>
+                                {crops.map(c => (
+                                    <option key={c.id} value={c.id}>{c.name}{c.variety ? ` (${c.variety})` : ''}</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Activity</label>
+                            <select value={activityType} onChange={e => setActivityType(e.target.value)}
+                                className="w-full border-2 border-gray-200 focus:border-green-500 rounded-xl px-3 py-2 text-sm outline-none bg-white">
+                                {RENTAL_ACTIVITIES.map(a => <option key={a} value={a}>{a}</option>)}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Payment Date *</label>
+                            <input type="date" required value={paidDate} onChange={e => setPaidDate(e.target.value)}
+                                className="w-full border-2 border-gray-200 focus:border-green-500 rounded-xl px-3 py-2 text-sm outline-none" />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-600 mb-1">Payment Mode</label>
+                            <select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)}
+                                className="w-full border-2 border-gray-200 focus:border-green-500 rounded-xl px-3 py-2 text-sm outline-none bg-white">
+                                <option value="CASH">Cash</option>
+                                <option value="UPI">UPI</option>
+                                <option value="BANK">Bank Transfer</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">Notes (Optional)</label>
+                        <input type="text" placeholder="e.g. Friend's harvester for 2 acres paddy"
+                            value={notes} onChange={e => setNotes(e.target.value)}
+                            className="w-full border-2 border-gray-200 focus:border-green-500 rounded-xl px-3 py-2 text-sm outline-none" />
+                    </div>
+
+                    {computedTotal > 0 && (
+                        <div className="bg-amber-50 border-2 border-amber-200 rounded-xl p-3 text-center">
+                            <p className="text-xs text-amber-700 font-semibold">Total Rental Expense</p>
+                            <p className="text-2xl font-bold text-amber-900">₹{fmt(computedTotal)}</p>
+                        </div>
+                    )}
+
+                    <div className="flex gap-3 pt-1">
+                        <button type="button" onClick={onClose}
+                            className="flex-1 py-2.5 border-2 border-gray-200 rounded-xl text-gray-600 font-semibold text-sm">Cancel</button>
+                        <button type="submit" disabled={saving || !computedTotal}
+                            className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-bold text-sm disabled:opacity-50">
+                            {saving ? 'Saving…' : 'Save Expense'}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    );
+};
+
 export default function FinancePage() {
     const { currentFarm } = useAuth();
+    const [showExpenseModal, setShowExpenseModal] = useState(false);
     const [summary, setSummary] = useState(null);
     const [cropFinances, setCropFinances] = useState(null);
     const [transactions, setTransactions] = useState([]);
@@ -201,8 +446,15 @@ export default function FinancePage() {
         : activeTab === 'expense'
             ? allTransactions.filter(t => t.category === 'expense' || t.category === 'adjusted')
             : activeTab === 'services'
-                ? allTransactions.filter(t => t.tx_subtype === 'SERVICE_PAYMENT')
+                ? allTransactions.filter(t => ['SERVICE_PAYMENT', 'EQUIPMENT_RENTAL', 'HIRED_SERVICE'].includes(t.tx_subtype))
                 : allTransactions.filter(t => t.category === activeTab);
+
+    const handleDeleteManualExpense = async (tx) => {
+        if (!window.confirm(`Delete "${tx.source}" (₹${fmt(tx.amount)})?`)) return;
+        const { error: err } = await deleteFarmExpense(tx.id, currentFarm.id);
+        if (err) { setError(err); return; }
+        load();
+    };
 
     return (
         <div className="space-y-6 max-w-6xl mx-auto">
@@ -215,8 +467,14 @@ export default function FinancePage() {
                     </p>
                 </div>
 
-                {/* Date range filter */}
+                {/* Date range filter + Log Rental Expense button */}
                 <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                        type="button"
+                        onClick={() => setShowExpenseModal(true)}
+                        className="bg-amber-500 hover:bg-amber-600 text-white font-bold px-4 py-2 rounded-xl text-sm shadow-sm flex items-center gap-1.5 transition-colors">
+                        <span>🚜</span> + Machine Rental / Expense
+                    </button>
                     <input type="date" value={dateRange.from}
                         onChange={e => setDateRange(p => ({ ...p, from: e.target.value }))}
                         className="border border-gray-300 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-green-500 focus:outline-none" />
@@ -805,6 +1063,7 @@ export default function FinancePage() {
                                                 : tx.category === 'adjusted' ? 'bg-slate-100'
                                                 : tx.tx_subtype === 'MATERIAL_USE' ? 'bg-amber-100'
                                                 : tx.tx_subtype === 'LABOR_WORK' ? 'bg-blue-100'
+                                                : tx.tx_subtype === 'EQUIPMENT_RENTAL' || tx.tx_subtype === 'HIRED_SERVICE' ? 'bg-orange-100'
                                                 : tx.tx_subtype === 'SERVICE_PAYMENT' ? 'bg-teal-100'
                                                 : 'bg-red-100'
                                             }`}>
@@ -812,6 +1071,7 @@ export default function FinancePage() {
                                                     tx.category === 'income' ? '📈'
                                                     : tx.tx_subtype === 'MATERIAL_USE' ? '🌱'
                                                     : tx.tx_subtype === 'LABOR_WORK' ? '👷'
+                                                    : tx.tx_subtype === 'EQUIPMENT_RENTAL' || tx.tx_subtype === 'HIRED_SERVICE' ? '🚜'
                                                     : tx.tx_subtype === 'SERVICE_PAYMENT' ? '🧑‍🔧'
                                                     : '📉'
                                                 )}
@@ -829,6 +1089,11 @@ export default function FinancePage() {
                                                     {tx.tx_subtype === 'LABOR_WORK' && (
                                                         <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 font-semibold text-[10px] border border-blue-200 flex items-center gap-1">
                                                             <span>👷</span> Direct Labor
+                                                        </span>
+                                                    )}
+                                                    {(tx.tx_subtype === 'EQUIPMENT_RENTAL' || tx.tx_subtype === 'HIRED_SERVICE') && (
+                                                        <span className="px-2 py-0.5 rounded-md bg-orange-50 text-orange-800 font-semibold text-[10px] border border-orange-200 flex items-center gap-1">
+                                                            <span>🚜</span> {tx.tx_subtype === 'EQUIPMENT_RENTAL' ? 'Machine Rental' : 'Hired Service'}
                                                         </span>
                                                     )}
                                                     {tx.tx_subtype === 'SERVICE_PAYMENT' && (
@@ -907,6 +1172,15 @@ export default function FinancePage() {
                                             <p className="text-xs text-gray-400 mt-0.5">
                                                 {tx.date_col ? new Date(tx.date_col).toLocaleDateString('en-IN') : '—'}
                                             </p>
+                                            {(tx.tx_subtype === 'EQUIPMENT_RENTAL' || tx.tx_subtype === 'HIRED_SERVICE') && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleDeleteManualExpense(tx)}
+                                                    className="text-[11px] text-gray-400 hover:text-red-600 mt-1"
+                                                    title="Delete manual rental expense">
+                                                    🗑️ Remove
+                                                </button>
+                                            )}
                                         </div>
                                     </div>
                                 ))}
@@ -914,6 +1188,15 @@ export default function FinancePage() {
                         )}
                     </div>
                 </>
+            )}
+
+            {showExpenseModal && (
+                <LogExpenseModal
+                    farmId={currentFarm.id}
+                    crops={crops}
+                    onClose={() => setShowExpenseModal(false)}
+                    onSaved={load}
+                />
             )}
         </div>
     );
