@@ -656,7 +656,7 @@ const SellModal = ({ crop, onClose, onSaved }) => {
                     </Field>
                 </div>
                 <p className="text-xs text-gray-500 -mt-2">
-                    Need to sell in a different unit (e.g. kg after dehusking)? Use <b>Sort / Process</b> on the crop card first.
+                    Need to sell in a different unit or form (e.g. dehusked in kg, dried coffee)? Use <b>Segregate</b> on the crop card first.
                 </p>
                 <Field label={`Price per ${unit || 'unit'} (₹) *`}>
                     <Input type="number" step="any" placeholder="0" value={price} onChange={e => setPrice(e.target.value)} required />
@@ -686,15 +686,12 @@ const SellModal = ({ crop, onClose, onSaved }) => {
     );
 };
 
-// ── Modal: Sort Grade / Process & Convert Unit ────────────────────────────────
+// ── Modal: Segregate / Process Harvest (Unified) ──────────────────────────────
 const SegregateModal = ({ crop, onClose, onSaved }) => {
     const today = new Date().toISOString().split('T')[0];
     const buckets = getCropStockBuckets(crop);
     const defaultIdx = Math.max(0, buckets.findIndex(b => b.grade === 'Unsegregated'));
 
-    const [mode, setMode] = useState(
-        (crop.harvest_unit === 'pieces' || crop.harvest_unit === 'count') ? 'process' : 'sort'
-    );
     const [sourceIdx, setSourceIdx] = useState(defaultIdx);
     const activeSource = buckets[sourceIdx] || {
         grade: 'Unsegregated',
@@ -705,30 +702,31 @@ const SegregateModal = ({ crop, onClose, onSaved }) => {
     const sourceUnit = activeSource.unit;
     const sourceAvailable = Number(activeSource.quantity || 0);
 
-    // Sort mode state
-    const [batches, setBatches] = useState([{ grade: '', quantity: '' }]);
+    const makeEmptyBatch = (srcUnit) => ({
+        grade: '',
+        quantity: '',
+        convert: false,
+        output_quantity: '',
+        output_unit: srcUnit === 'pieces' || srcUnit === 'count' ? 'kg' : srcUnit,
+    });
 
-    // Process / convert unit mode state
-    const [inputQty, setInputQty] = useState('');
-    const [targetGrade, setTargetGrade] = useState('');
-    const [outputQty, setOutputQty] = useState('');
-    const [outputUnit, setOutputUnit] = useState(sourceUnit === 'kg' ? 'quintal' : 'kg');
+    const [batches, setBatches] = useState([makeEmptyBatch(sourceUnit)]);
     const [notes, setNotes] = useState('');
-
     const [date, setDate] = useState(today);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
 
     const totalAllocated = batches.reduce((s, b) => s + (parseFloat(b.quantity) || 0), 0);
-    const remainingSort = Math.round((sourceAvailable - totalAllocated) * 10000) / 10000;
-    const remainingProcess = Math.round((sourceAvailable - (parseFloat(inputQty) || 0)) * 10000) / 10000;
+    const remaining = Math.round((sourceAvailable - totalAllocated) * 10000) / 10000;
+
+    const updateBatch = (idx, patch) => {
+        setBatches(prev => prev.map((b, i) => (i === idx ? { ...b, ...patch } : b)));
+    };
 
     const handleSourceChange = (idx) => {
         setSourceIdx(idx);
         const nextUnit = buckets[idx]?.unit || 'kg';
-        if (nextUnit === outputUnit) {
-            setOutputUnit(nextUnit === 'kg' ? 'quintal' : 'kg');
-        }
+        setBatches([makeEmptyBatch(nextUnit)]);
         setError('');
     };
 
@@ -736,35 +734,42 @@ const SegregateModal = ({ crop, onClose, onSaved }) => {
         e.preventDefault();
         setError('');
 
-        if (mode === 'sort') {
-            const valid = batches.filter(b => b.grade.trim() && parseFloat(b.quantity) > 0);
-            if (!valid.length) { setError('Add at least one grade.'); return; }
-            if (remainingSort < -1e-6) { setError(`Total exceeds available ${sourceAvailable} ${sourceUnit}.`); return; }
-            setSaving(true);
-            const { error: err } = await segregateCrop(crop.id, {
-                farm_id: crop.farm_id,
-                date,
-                source_grade: sourceGrade,
-                source_unit: sourceUnit,
-                unit: sourceUnit,
-                batches: valid.map(b => ({ grade: b.grade.trim(), quantity: parseFloat(b.quantity) })),
-            });
-            setSaving(false);
-            if (err) { setError(err); return; }
-            onSaved();
-            onClose();
-            return;
+        const filled = batches.filter(b => b.grade.trim() || b.quantity !== '' || b.output_quantity !== '');
+        if (!filled.length) { setError('Add at least one segregation batch.'); return; }
+
+        const payloadBatches = [];
+        for (let i = 0; i < filled.length; i++) {
+            const b = filled[i];
+            const grade = b.grade.trim();
+            const inQty = parseFloat(b.quantity);
+            if (!grade) { setError(`Batch #${i + 1}: enter a grade or processed form name.`); return; }
+            if (!inQty || inQty <= 0) { setError(`Batch #${i + 1}: enter a valid input quantity.`); return; }
+
+            if (b.convert) {
+                const outQty = parseFloat(b.output_quantity);
+                const outUnit = b.output_unit || sourceUnit;
+                if (!outQty || outQty <= 0) { setError(`Batch #${i + 1}: enter the resulting output quantity.`); return; }
+                if (grade === sourceGrade && outUnit === sourceUnit) {
+                    setError(`Batch #${i + 1}: target grade or output unit must differ from source.`);
+                    return;
+                }
+                payloadBatches.push({
+                    grade,
+                    quantity: inQty,
+                    output_quantity: outQty,
+                    output_unit: outUnit,
+                });
+            } else {
+                if (grade === sourceGrade) {
+                    setError(`Batch #${i + 1}: target grade must differ from "${sourceGrade}".`);
+                    return;
+                }
+                payloadBatches.push({ grade, quantity: inQty });
+            }
         }
 
-        // Process / Convert Unit mode
-        const numIn = parseFloat(inputQty);
-        const numOut = parseFloat(outputQty);
-        if (!targetGrade.trim()) { setError('Enter the processed product/grade name (e.g. Dehusked).'); return; }
-        if (!numIn || numIn <= 0) { setError('Enter a valid input quantity to process.'); return; }
-        if (numIn > sourceAvailable + 1e-6) { setError(`Only ${sourceAvailable} ${sourceUnit} of "${sourceGrade}" is available.`); return; }
-        if (!numOut || numOut <= 0) { setError('Enter a valid output quantity.'); return; }
-        if (targetGrade.trim() === sourceGrade && outputUnit === sourceUnit) {
-            setError('Target grade or output unit must differ from source.');
+        if (remaining < -1e-6) {
+            setError(`Total input exceeds available ${sourceAvailable} ${sourceUnit}.`);
             return;
         }
 
@@ -776,13 +781,7 @@ const SegregateModal = ({ crop, onClose, onSaved }) => {
             source_unit: sourceUnit,
             unit: sourceUnit,
             notes: notes.trim() || undefined,
-            batches: [{
-                grade: targetGrade.trim(),
-                quantity: numIn,
-                output_quantity: numOut,
-                output_unit: outputUnit,
-                notes: notes.trim() || undefined,
-            }],
+            batches: payloadBatches,
         });
         setSaving(false);
         if (err) { setError(err); return; }
@@ -790,174 +789,188 @@ const SegregateModal = ({ crop, onClose, onSaved }) => {
         onClose();
     };
 
-    const yieldRatio = (parseFloat(inputQty) > 0 && parseFloat(outputQty) > 0)
-        ? (parseFloat(outputQty) / parseFloat(inputQty)).toFixed(2)
-        : null;
-
     return (
         <Modal onClose={onClose}>
-            <h2 className="text-2xl font-bold text-gray-800 mb-1">🗂️ Sort / Process Stock</h2>
-            <p className="text-gray-400 text-sm mb-4">{crop.name}{crop.variety ? ` · ${crop.variety}` : ''}</p>
-
-            {/* Mode Switcher */}
-            <div className="grid grid-cols-2 gap-1.5 bg-gray-100 p-1 rounded-xl mb-4">
-                <button
-                    type="button"
-                    onClick={() => { setMode('sort'); setError(''); }}
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${mode === 'sort' ? 'bg-white text-purple-700 shadow-xs' : 'text-gray-600 hover:text-gray-800'}`}>
-                    🗂️ Sort by Grade
-                </button>
-                <button
-                    type="button"
-                    onClick={() => { setMode('process'); setError(''); }}
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${mode === 'process' ? 'bg-white text-indigo-700 shadow-xs' : 'text-gray-600 hover:text-gray-800'}`}>
-                    ⚙️ Process / Convert Unit
-                </button>
-            </div>
+            <h2 className="text-2xl font-bold text-gray-800 mb-1">🗂️ Segregate Harvest</h2>
+            <p className="text-gray-400 text-sm mb-4">
+                {crop.name}{crop.variety ? ` · ${crop.variety}` : ''} — sort by grade, dehusk, dry, or convert units
+            </p>
 
             {error && <p className="text-red-600 text-sm bg-red-50 rounded-xl p-3 mb-4">{error}</p>}
 
             <form onSubmit={handleSubmit} className="space-y-4">
-                {buckets.length > 1 ? (
-                    <Field label="Source stock batch">
-                        <select value={sourceIdx} onChange={e => handleSourceChange(Number(e.target.value))}
-                            className="w-full border-2 border-gray-200 focus:border-purple-400 rounded-xl p-3 text-sm outline-none bg-white">
-                            {buckets.map((b, i) => (
-                                <option key={`${b.grade}-${b.unit}`} value={i}>
-                                    {b.grade} — {b.quantity} {b.unit} available
-                                </option>
-                            ))}
-                        </select>
-                    </Field>
-                ) : (
-                    <p className="text-sm text-gray-600">
-                        Source: <b className="text-gray-800">{sourceGrade}</b> — <span className="font-bold text-amber-600">{sourceAvailable} {sourceUnit}</span> available
-                    </p>
-                )}
-
-                <Field label="Date">
-                    <Input type="date" value={date} onChange={e => setDate(e.target.value)} required />
-                </Field>
-
-                {mode === 'sort' ? (
-                    <>
-                        {remainingSort >= 0
-                            ? <p className="text-green-700 text-sm font-semibold">Remaining to assign: {remainingSort} {sourceUnit}</p>
-                            : <p className="text-red-600 text-sm font-semibold">Over by {Math.abs(remainingSort)} {sourceUnit} — reduce quantities</p>
-                        }
-                        <div className="space-y-2">
-                            {batches.map((b, i) => (
-                                <div key={i} className="flex gap-2">
-                                    <Input placeholder="Grade name (e.g. Grade A, Large)" value={b.grade}
-                                        onChange={e => setBatches(p => p.map((x, j) => j === i ? { ...x, grade: e.target.value } : x))} />
-                                    <Input type="number" step="any" placeholder={`Qty (${sourceUnit})`} value={b.quantity}
-                                        className="w-28"
-                                        onChange={e => setBatches(p => p.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
-                                    {batches.length > 1 && (
-                                        <button type="button" onClick={() => setBatches(p => p.filter((_, j) => j !== i))}
-                                            className="text-red-400 hover:text-red-600 text-xl font-bold px-1">×</button>
-                                    )}
-                                </div>
-                            ))}
-                        </div>
-                        <button type="button" onClick={() => setBatches(p => [...p, { grade: '', quantity: '' }])}
-                            className="text-green-600 font-semibold text-sm">+ Add Grade</button>
-                    </>
-                ) : (
-                    <>
-                        <Field label={`Quantity to Process (${sourceUnit}) *`}>
-                            <div className="flex gap-2">
-                                <Input
-                                    type="number"
-                                    step="any"
-                                    max={sourceAvailable}
-                                    placeholder={`e.g. ${Math.min(600, sourceAvailable)}`}
-                                    value={inputQty}
-                                    onChange={e => setInputQty(e.target.value)}
-                                    required
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => setInputQty(String(sourceAvailable))}
-                                    className="px-3 py-2 text-xs font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl whitespace-nowrap">
-                                    Use All
-                                </button>
-                            </div>
-                            {remainingProcess < 0 && (
-                                <p className="text-red-600 text-xs font-semibold mt-1">
-                                    Exceeds available {sourceAvailable} {sourceUnit}
-                                </p>
-                            )}
-                        </Field>
-
-                        <Field label="Resulting Product / Grade *">
-                            <Input
-                                placeholder="e.g. Dehusked, Copra, Shelled, Dried"
-                                value={targetGrade}
-                                onChange={e => setTargetGrade(e.target.value)}
-                                required
-                            />
-                            <div className="flex flex-wrap gap-1.5 mt-2">
-                                {['Dehusked', 'Copra', 'Cleaned', 'Dried'].map(preset => (
-                                    <button
-                                        key={preset}
-                                        type="button"
-                                        onClick={() => setTargetGrade(preset)}
-                                        className={`text-xs px-2.5 py-1 rounded-lg font-semibold border transition-colors ${targetGrade === preset ? 'bg-indigo-100 text-indigo-800 border-indigo-300' : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'}`}>
-                                        {preset}
-                                    </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {buckets.length > 1 ? (
+                        <Field label="From Stock Batch">
+                            <select value={sourceIdx} onChange={e => handleSourceChange(Number(e.target.value))}
+                                className="w-full border-2 border-gray-200 focus:border-purple-400 rounded-xl p-3 text-sm outline-none bg-white">
+                                {buckets.map((b, i) => (
+                                    <option key={`${b.grade}-${b.unit}`} value={i}>
+                                        {b.grade} ({b.quantity} {b.unit})
+                                    </option>
                                 ))}
+                            </select>
+                        </Field>
+                    ) : (
+                        <Field label="From Stock Batch">
+                            <div className="w-full border-2 border-gray-200 bg-gray-50 rounded-xl p-3 text-sm font-semibold text-gray-700">
+                                {sourceGrade} · <span className="text-amber-600">{sourceAvailable} {sourceUnit}</span>
                             </div>
                         </Field>
+                    )}
+                    <Field label="Date">
+                        <Input type="date" value={date} onChange={e => setDate(e.target.value)} required />
+                    </Field>
+                </div>
 
-                        <div className="grid grid-cols-2 gap-3">
-                            <Field label={`Output Quantity (${outputUnit}) *`}>
-                                <Input
-                                    type="number"
-                                    step="any"
-                                    placeholder="e.g. 250"
-                                    value={outputQty}
-                                    onChange={e => setOutputQty(e.target.value)}
-                                    required
-                                />
-                            </Field>
-                            <Field label="Output Unit *">
-                                <select value={outputUnit} onChange={e => setOutputUnit(e.target.value)}
-                                    className="w-full border-2 border-gray-200 focus:border-indigo-400 rounded-xl p-3 text-sm outline-none bg-white">
-                                    {UNIT_OPTIONS.map(o => (
-                                        <option key={o.value} value={o.value}>{o.label}</option>
+                {/* Remaining counter */}
+                <div className={`rounded-xl px-3.5 py-2 text-xs font-semibold flex justify-between items-center ${remaining >= 0 ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>
+                    <span>Source available: <b>{sourceAvailable} {sourceUnit}</b></span>
+                    <span>
+                        {remaining >= 0
+                            ? <>Remaining: <b>{remaining} {sourceUnit}</b></>
+                            : <>Over by <b>{Math.abs(remaining)} {sourceUnit}</b></>}
+                    </span>
+                </div>
+
+                {/* Output batches */}
+                <div className="space-y-3">
+                    {batches.map((b, i) => {
+                        const inNum = parseFloat(b.quantity) || 0;
+                        const outNum = parseFloat(b.output_quantity) || 0;
+                        const showYield = b.convert && inNum > 0 && outNum > 0;
+                        const isSameUnitShrink = showYield && b.output_unit === sourceUnit;
+                        return (
+                            <div key={i} className={`rounded-xl border-2 p-3 space-y-2.5 ${b.convert ? 'bg-indigo-50/40 border-indigo-200' : 'bg-gray-50/70 border-gray-200'}`}>
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-bold text-gray-500 uppercase tracking-wide">
+                                        Batch #{i + 1}
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                        <label className="flex items-center gap-1.5 text-xs font-semibold text-indigo-700 cursor-pointer select-none">
+                                            <input
+                                                type="checkbox"
+                                                checked={b.convert}
+                                                onChange={e => updateBatch(i, {
+                                                    convert: e.target.checked,
+                                                    output_unit: e.target.checked
+                                                        ? (sourceUnit === 'pieces' || sourceUnit === 'count' ? 'kg' : sourceUnit)
+                                                        : sourceUnit,
+                                                })}
+                                                className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                                            />
+                                            ⚙️ Dehusk / Dry / Convert unit
+                                        </label>
+                                        {batches.length > 1 && (
+                                            <button type="button" onClick={() => setBatches(p => p.filter((_, j) => j !== i))}
+                                                className="text-red-400 hover:text-red-600 text-lg font-bold leading-none px-1" title="Remove batch">×</button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                                    <div className="sm:col-span-7">
+                                        <Input
+                                            placeholder={b.convert ? 'e.g. Dehusked, Dried Coffee, Copra' : 'e.g. Grade A, Large, Dehusked'}
+                                            value={b.grade}
+                                            onChange={e => updateBatch(i, { grade: e.target.value })}
+                                        />
+                                    </div>
+                                    <div className="sm:col-span-5 flex gap-1.5">
+                                        <Input
+                                            type="number"
+                                            step="any"
+                                            placeholder={`Input (${sourceUnit})`}
+                                            value={b.quantity}
+                                            onChange={e => updateBatch(i, { quantity: e.target.value })}
+                                        />
+                                        {remaining > 0 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => updateBatch(i, { quantity: String(Math.round(((parseFloat(b.quantity) || 0) + remaining) * 10000) / 10000) })}
+                                                className="px-2 text-[11px] font-bold bg-white border border-gray-200 hover:bg-gray-100 text-gray-600 rounded-xl whitespace-nowrap"
+                                                title="Use remaining stock">
+                                                All
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* Quick presets for common grades / processed forms */}
+                                <div className="flex flex-wrap gap-1">
+                                    {['Dehusked', 'Dried', 'Copra', 'Grade A', 'Grade B'].map(preset => (
+                                        <button
+                                            key={preset}
+                                            type="button"
+                                            onClick={() => updateBatch(i, {
+                                                grade: preset,
+                                                ...(preset === 'Dehusked' || preset === 'Dried' || preset === 'Copra' ? { convert: true } : {}),
+                                            })}
+                                            className={`text-[11px] px-2 py-0.5 rounded-md font-semibold border transition-colors ${b.grade === preset ? 'bg-purple-100 text-purple-800 border-purple-300' : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-100'}`}>
+                                            {preset}
+                                        </button>
                                     ))}
-                                </select>
-                            </Field>
-                        </div>
+                                </div>
 
-                        <Field label="Notes (Optional)">
-                            <Input placeholder="e.g. Dehusked for wholesale market" value={notes} onChange={e => setNotes(e.target.value)} />
-                        </Field>
-
-                        {parseFloat(inputQty) > 0 && parseFloat(outputQty) > 0 && targetGrade.trim() && (
-                            <div className="bg-indigo-50 border-2 border-indigo-200 rounded-xl p-3.5 text-center">
-                                <p className="text-xs text-indigo-600 font-semibold mb-1">Conversion Preview</p>
-                                <p className="text-sm font-bold text-indigo-900">
-                                    {inputQty} {sourceUnit} ({sourceGrade}) → {outputQty} {outputUnit} ({targetGrade.trim()})
-                                </p>
-                                {yieldRatio && (
-                                    <p className="text-xs text-indigo-600 mt-0.5">
-                                        Yield: {yieldRatio} {outputUnit} per {sourceUnit}
-                                    </p>
+                                {/* Optional converted output (quantity + unit) */}
+                                {b.convert && (
+                                    <div className="pt-2 border-t border-indigo-200/70 space-y-2">
+                                        <p className="text-[11px] font-bold text-indigo-800">
+                                            Converted Output (after dehusking / drying / processing):
+                                        </p>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <Input
+                                                type="number"
+                                                step="any"
+                                                placeholder={`Result qty (${b.output_unit})`}
+                                                value={b.output_quantity}
+                                                onChange={e => updateBatch(i, { output_quantity: e.target.value })}
+                                            />
+                                            <select
+                                                value={b.output_unit}
+                                                onChange={e => updateBatch(i, { output_unit: e.target.value })}
+                                                className="w-full border-2 border-gray-200 focus:border-indigo-400 rounded-xl p-2.5 text-sm outline-none bg-white">
+                                                {UNIT_OPTIONS.map(o => (
+                                                    <option key={o.value} value={o.value}>{o.label}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        {showYield && (
+                                            <p className="text-xs font-semibold text-indigo-700 bg-indigo-100/70 rounded-lg px-2.5 py-1.5">
+                                                {inNum} {sourceUnit} → <b>{outNum} {b.output_unit}</b>
+                                                {' '}
+                                                <span className="text-indigo-500">
+                                                    ({isSameUnitShrink
+                                                        ? `${((outNum / inNum) * 100).toFixed(1)}% yield`
+                                                        : `${(outNum / inNum).toFixed(2)} ${b.output_unit}/${sourceUnit}`})
+                                                </span>
+                                            </p>
+                                        )}
+                                    </div>
                                 )}
                             </div>
-                        )}
-                    </>
-                )}
+                        );
+                    })}
+                </div>
+
+                <button
+                    type="button"
+                    onClick={() => setBatches(p => [...p, makeEmptyBatch(sourceUnit)])}
+                    className="text-purple-700 hover:text-purple-800 font-semibold text-sm">
+                    + Add Another Batch
+                </button>
+
+                <Field label="Notes (Optional)">
+                    <Input placeholder="e.g. Dehusked 600 coconuts, dried coffee batch #1" value={notes} onChange={e => setNotes(e.target.value)} />
+                </Field>
 
                 <div className="flex gap-3 pt-2">
                     <button type="button" onClick={onClose} className="flex-1 py-3 border-2 border-gray-200 rounded-xl text-gray-600 font-semibold">Cancel</button>
                     <button
                         type="submit"
-                        disabled={saving || (mode === 'sort' ? remainingSort < 0 : remainingProcess < 0)}
-                        className={`flex-1 py-3 text-white rounded-xl font-bold disabled:opacity-50 ${mode === 'process' ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-purple-500 hover:bg-purple-600'}`}>
-                        {saving ? 'Saving…' : (mode === 'process' ? 'Convert Stock' : 'Save')}
+                        disabled={saving || remaining < -1e-6}
+                        className="flex-1 py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold disabled:opacity-50">
+                        {saving ? 'Saving…' : 'Save Segregation'}
                     </button>
                 </div>
             </form>
@@ -1588,7 +1601,7 @@ const CropCard = ({ crop, onAction, onArchive, isFirst }) => {
                                 id={isFirst ? "demo-crop-segregate-btn" : undefined}
                                 onClick={() => onAction('segregate')}
                                 className="py-2.5 px-3 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-xl font-semibold text-xs transition-all active:scale-95 flex items-center justify-center gap-1">
-                                <span>⚙️</span> Sort / Process
+                                <span>🗂️</span> Segregate
                             </button>
                         )}
                     </div>
