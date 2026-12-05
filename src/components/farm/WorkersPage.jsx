@@ -622,7 +622,8 @@ const AllInOneWorkerCard = ({
     const [activityType, setActivityType] = useState(worker.today_activity_type || 'GENERAL');
     const [cropId, setCropId] = useState(worker.today_crop_id || '');
     const todayStr = today();
-    const isTodaySettled = Boolean(worker.last_payout_date && todayStr <= worker.last_payout_date);
+    const lockDate = worker.settled_through || worker.last_payout_date || null;
+    const isTodaySettled = Boolean(lockDate && todayStr <= lockDate);
 
     // Sync activity/crop if the worker prop changes (e.g., after reload)
     useEffect(() => {
@@ -701,7 +702,7 @@ const AllInOneWorkerCard = ({
                         {savingAtt && <span className="text-[10px] text-gray-400 font-normal">(Saving…)</span>}
                         {isTodaySettled && (
                             <span
-                                title={`Salary settled up to ${new Date(worker.last_payout_date + 'T00:00:00').toLocaleDateString('en-IN')} — attendance locked`}
+                                title={`Salary settled up to ${new Date(lockDate + 'T00:00:00').toLocaleDateString('en-IN')} — attendance locked`}
                                 className="text-[10px] font-semibold text-amber-700 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded-md">
                                 🔒 Settled
                             </span>
@@ -716,7 +717,7 @@ const AllInOneWorkerCard = ({
                             <button
                                 key={btn.s}
                                 disabled={isTodaySettled || savingAtt}
-                                title={isTodaySettled ? `Locked — salary settled on ${new Date(worker.last_payout_date + 'T00:00:00').toLocaleDateString('en-IN')}` : btn.name}
+                                title={isTodaySettled ? `Locked — salary settled up to ${new Date(lockDate + 'T00:00:00').toLocaleDateString('en-IN')}` : btn.name}
                                 onClick={() => handleAttendance(btn.s)}
                                 className={`px-3 py-1 rounded-lg text-xs font-bold border transition-all ${
                                     worker.today_status === btn.s
@@ -1105,14 +1106,15 @@ const MonthlyAttendance = ({ workers, farmId, crops, month: controlledMonth, set
                                                 ? crops?.find(c => c.id === cell.cropId)?.name
                                                 : null;
                                             const future = isFutureDay(d);
-                                            const settled = !future && Boolean(w.last_payout_date && dateStr <= w.last_payout_date);
+                                            const wLockDate = w.settled_through || w.last_payout_date || null;
+                                            const settled = !future && Boolean(wLockDate && dateStr <= wLockDate);
                                             const locked = future || settled;
                                             const statusLabel = cell ? (cell.status === 'P' ? 'Present' : cell.status === 'H' ? 'Half Day' : 'Absent') : 'Not marked';
                                             const tooltip = future
                                                 ? 'Future date — cannot mark attendance'
                                                 : settled
                                                     ? [
-                                                        `🔒 Salary settled (${new Date(w.last_payout_date + 'T00:00:00').toLocaleDateString('en-IN')}) — locked`,
+                                                        `🔒 Salary settled (${new Date(wLockDate + 'T00:00:00').toLocaleDateString('en-IN')}) — locked`,
                                                         statusLabel,
                                                         actInfo ? `${actInfo.emoji} ${actInfo.label}` : null,
                                                         cropName ? `🌾 ${cropName}` : null,
