@@ -540,18 +540,54 @@ const HarvestModal = ({ crop, onClose, onSaved }) => {
     );
 };
 
+// ── Stock Bucket Helpers ───────────────────────────────────────────────────────
+const getCropStockBuckets = (crop) => {
+    if (Array.isArray(crop?.stock_buckets)) {
+        return crop.stock_buckets.filter(b => Number(b.quantity) > 0);
+    }
+    const fallbackUnit = crop?.harvest_unit || 'kg';
+    if (!crop?.inventory) return [];
+    return Object.entries(crop.inventory)
+        .filter(([, q]) => Number(q) > 0)
+        .map(([grade, quantity]) => ({ grade, unit: fallbackUnit, quantity: Number(quantity) }));
+};
+
+const formatUnitTotals = (unitMap, fallbackQty, fallbackUnit) => {
+    const entries = unitMap ? Object.entries(unitMap).filter(([, q]) => Number(q) > 0) : [];
+    if (entries.length > 0) {
+        return entries.map(([u, q]) => `${Number(q)} ${u}`).join(', ');
+    }
+    return `${Number(fallbackQty || 0)} ${fallbackUnit || ''}`.trim();
+};
+
+const UNIT_OPTIONS = [
+    { value: 'kg', label: 'kg (Kilograms)' },
+    { value: 'pieces', label: 'pieces / count (e.g. Coconuts)' },
+    { value: 'quintal', label: 'quintal (100 kg)' },
+    { value: 'ton', label: 'ton (Tonnes)' },
+    { value: 'count', label: 'count' },
+    { value: 'bag', label: 'bag' },
+    { value: 'box', label: 'box / crates' },
+];
+
 // ── Modal: Sell Crop ───────────────────────────────────────────────────────────
 const SellModal = ({ crop, onClose, onSaved }) => {
     const today = new Date().toISOString().split('T')[0];
-    const available = Number(crop.total_harvested) - Number(crop.total_sold);
-    const availableGrades = crop.inventory
-        ? Object.entries(crop.inventory).filter(([, q]) => Number(q) > 0)
-        : [];
+    const buckets = getCropStockBuckets(crop);
+
+    const [selectedIdx, setSelectedIdx] = useState(0);
+    const activeBucket = buckets[selectedIdx] || {
+        grade: 'Unsegregated',
+        unit: crop.harvest_unit || 'kg',
+        quantity: Math.max(0, Number(crop.total_harvested || 0) - Number(crop.total_sold || 0)),
+    };
+
+    const grade = activeBucket.grade;
+    const unit = activeBucket.unit;
+    const available = Number(activeBucket.quantity || 0);
 
     const [qty, setQty] = useState('');
-    const [unit, setUnit] = useState(crop.harvest_unit || 'kg');
     const [price, setPrice] = useState('');
-    const [grade, setGrade] = useState(availableGrades[0]?.[0] || 'Unsegregated');
     const [buyer, setBuyer] = useState('');
     const [date, setDate] = useState(today);
     const [saving, setSaving] = useState(false);
@@ -559,14 +595,22 @@ const SellModal = ({ crop, onClose, onSaved }) => {
 
     const total = qty && price ? (parseFloat(qty) * parseFloat(price)).toLocaleString('en-IN') : '—';
 
+    const handleBucketChange = (idx) => {
+        setSelectedIdx(idx);
+        setQty('');
+        setError('');
+    };
+
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (!qty || parseFloat(qty) <= 0) { setError('Please enter a valid quantity.'); return; }
-        if (parseFloat(qty) > available) { setError(`Only ${available} ${unit} is available to sell.`); return; }
-        if (!price || parseFloat(price) <= 0) { setError('Please enter a price.'); return; }
+        const numQty = parseFloat(qty);
+        const numPrice = parseFloat(price);
+        if (!qty || numQty <= 0) { setError('Please enter a valid quantity.'); return; }
+        if (numQty > available + 1e-6) { setError(`Only ${available} ${unit} of "${grade}" is available to sell.`); return; }
+        if (!price || numPrice <= 0) { setError('Please enter a price.'); return; }
         setSaving(true);
         const { data, error: err } = await sellCrop(crop.id, {
-            farm_id: crop.farm_id, quantity: parseFloat(qty), unit, unit_price: parseFloat(price),
+            farm_id: crop.farm_id, quantity: numQty, unit, unit_price: numPrice,
             grade, buyer_name: buyer, sale_date: date,
         });
         setSaving(false);
@@ -579,36 +623,41 @@ const SellModal = ({ crop, onClose, onSaved }) => {
         <Modal onClose={onClose}>
             <h2 className="text-2xl font-bold text-gray-800 mb-1">💰 Sell Crop</h2>
             <p className="text-gray-400 text-sm mb-1">{crop.name}{crop.variety ? ` · ${crop.variety}` : ''}</p>
-            <p className="text-green-700 font-semibold text-sm mb-6">Available to sell: {available} {crop.harvest_unit || unit}</p>
+            <p className="text-green-700 font-semibold text-sm mb-5">
+                Available in {grade}: {available} {unit}
+            </p>
             {error && <p className="text-red-600 text-sm bg-red-50 rounded-xl p-3 mb-4">{error}</p>}
             <form onSubmit={handleSubmit} className="space-y-4">
-                {availableGrades.length > 1 && (
-                    <Field label="Selling which grade?">
-                        <select value={grade} onChange={e => setGrade(e.target.value)}
+                {buckets.length > 1 ? (
+                    <Field label="Selling from stock batch *">
+                        <select value={selectedIdx} onChange={e => handleBucketChange(Number(e.target.value))}
                             className="w-full border-2 border-gray-200 focus:border-green-400 rounded-xl p-3 text-base outline-none bg-white">
-                            {availableGrades.map(([g, q]) => (
-                                <option key={g} value={g}>{g} — {q} {crop.harvest_unit || unit} available</option>
+                            {buckets.map((b, i) => (
+                                <option key={`${b.grade}-${b.unit}`} value={i}>
+                                    {b.grade} ({b.unit}) — {b.quantity} {b.unit} available
+                                </option>
                             ))}
                         </select>
                     </Field>
+                ) : (
+                    <div className="bg-gray-50 border border-gray-200 rounded-xl px-3.5 py-2.5 flex justify-between items-center text-sm">
+                        <span className="text-gray-600 font-medium">Stock batch: <b className="text-gray-800">{grade}</b></span>
+                        <span className="text-xs bg-white border border-gray-200 text-gray-700 font-semibold px-2 py-0.5 rounded-lg">{available} {unit}</span>
+                    </div>
                 )}
                 <div className="grid grid-cols-2 gap-3">
                     <Field label={`Quantity (${unit}) *`}>
-                        <Input type="number" step="any" placeholder={unit === 'pieces' || unit === 'count' ? 'e.g. 500' : '0'} value={qty} onChange={e => setQty(e.target.value)} required />
+                        <Input type="number" step="any" max={available} placeholder={unit === 'pieces' || unit === 'count' ? 'e.g. 500' : '0'} value={qty} onChange={e => setQty(e.target.value)} required />
                     </Field>
-                    <Field label="Unit">
-                        <select value={unit} onChange={e => setUnit(e.target.value)}
-                            className="w-full border-2 border-gray-200 focus:border-green-400 rounded-xl p-3 text-base outline-none bg-white">
-                            <option value="pieces">pieces / count (e.g. Coconuts)</option>
-                            <option value="kg">kg (Kilograms)</option>
-                            <option value="quintal">quintal (100 kg)</option>
-                            <option value="ton">ton (Tonnes)</option>
-                            <option value="count">count</option>
-                            <option value="bag">bag</option>
-                            <option value="box">box / crates</option>
-                        </select>
+                    <Field label="Sale Unit">
+                        <div className="w-full border-2 border-gray-200 bg-gray-50 rounded-xl p-3 text-base font-semibold text-gray-700">
+                            {unit}
+                        </div>
                     </Field>
                 </div>
+                <p className="text-xs text-gray-500 -mt-2">
+                    Need to sell in a different unit (e.g. kg after dehusking)? Use <b>Sort / Process</b> on the crop card first.
+                </p>
                 <Field label={`Price per ${unit || 'unit'} (₹) *`}>
                     <Input type="number" step="any" placeholder="0" value={price} onChange={e => setPrice(e.target.value)} required />
                 </Field>
@@ -628,7 +677,7 @@ const SellModal = ({ crop, onClose, onSaved }) => {
 
                 <div className="flex gap-3 pt-2">
                     <button type="button" onClick={onClose} className="flex-1 py-3 border-2 border-gray-200 rounded-xl text-gray-600 font-semibold">Cancel</button>
-                    <button type="submit" disabled={saving} className="flex-1 py-3 bg-blue-500 hover:bg-blue-600 text-white rounded-xl font-bold disabled:opacity-50">
+                    <button type="submit" disabled={saving || available <= 0} className="flex-1 py-3 bg-blue-500 hover:bg-blue-600 text-white rounded-xl font-bold disabled:opacity-50">
                         {saving ? 'Saving…' : 'Record Sale'}
                     </button>
                 </div>
@@ -637,29 +686,103 @@ const SellModal = ({ crop, onClose, onSaved }) => {
     );
 };
 
-// ── Modal: Segregate ──────────────────────────────────────────────────────────
+// ── Modal: Sort Grade / Process & Convert Unit ────────────────────────────────
 const SegregateModal = ({ crop, onClose, onSaved }) => {
     const today = new Date().toISOString().split('T')[0];
-    const unsegQty = Number(crop.inventory?.['Unsegregated'] || 0);
-    const harvestUnit = crop.harvest_unit || 'kg';
+    const buckets = getCropStockBuckets(crop);
+    const defaultIdx = Math.max(0, buckets.findIndex(b => b.grade === 'Unsegregated'));
+
+    const [mode, setMode] = useState(
+        (crop.harvest_unit === 'pieces' || crop.harvest_unit === 'count') ? 'process' : 'sort'
+    );
+    const [sourceIdx, setSourceIdx] = useState(defaultIdx);
+    const activeSource = buckets[sourceIdx] || {
+        grade: 'Unsegregated',
+        unit: crop.harvest_unit || 'kg',
+        quantity: Number(crop.inventory?.['Unsegregated'] || 0),
+    };
+    const sourceGrade = activeSource.grade;
+    const sourceUnit = activeSource.unit;
+    const sourceAvailable = Number(activeSource.quantity || 0);
+
+    // Sort mode state
     const [batches, setBatches] = useState([{ grade: '', quantity: '' }]);
-    const [unit, setUnit] = useState(harvestUnit);
+
+    // Process / convert unit mode state
+    const [inputQty, setInputQty] = useState('');
+    const [targetGrade, setTargetGrade] = useState('');
+    const [outputQty, setOutputQty] = useState('');
+    const [outputUnit, setOutputUnit] = useState(sourceUnit === 'kg' ? 'quintal' : 'kg');
+    const [notes, setNotes] = useState('');
+
     const [date, setDate] = useState(today);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
 
     const totalAllocated = batches.reduce((s, b) => s + (parseFloat(b.quantity) || 0), 0);
-    const remaining = unsegQty - totalAllocated;
+    const remainingSort = Math.round((sourceAvailable - totalAllocated) * 10000) / 10000;
+    const remainingProcess = Math.round((sourceAvailable - (parseFloat(inputQty) || 0)) * 10000) / 10000;
+
+    const handleSourceChange = (idx) => {
+        setSourceIdx(idx);
+        const nextUnit = buckets[idx]?.unit || 'kg';
+        if (nextUnit === outputUnit) {
+            setOutputUnit(nextUnit === 'kg' ? 'quintal' : 'kg');
+        }
+        setError('');
+    };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        const valid = batches.filter(b => b.grade.trim() && parseFloat(b.quantity) > 0);
-        if (!valid.length) { setError('Add at least one grade.'); return; }
-        if (remaining < 0) { setError(`Total exceeds available ${unsegQty} ${unit}.`); return; }
+        setError('');
+
+        if (mode === 'sort') {
+            const valid = batches.filter(b => b.grade.trim() && parseFloat(b.quantity) > 0);
+            if (!valid.length) { setError('Add at least one grade.'); return; }
+            if (remainingSort < -1e-6) { setError(`Total exceeds available ${sourceAvailable} ${sourceUnit}.`); return; }
+            setSaving(true);
+            const { error: err } = await segregateCrop(crop.id, {
+                farm_id: crop.farm_id,
+                date,
+                source_grade: sourceGrade,
+                source_unit: sourceUnit,
+                unit: sourceUnit,
+                batches: valid.map(b => ({ grade: b.grade.trim(), quantity: parseFloat(b.quantity) })),
+            });
+            setSaving(false);
+            if (err) { setError(err); return; }
+            onSaved();
+            onClose();
+            return;
+        }
+
+        // Process / Convert Unit mode
+        const numIn = parseFloat(inputQty);
+        const numOut = parseFloat(outputQty);
+        if (!targetGrade.trim()) { setError('Enter the processed product/grade name (e.g. Dehusked).'); return; }
+        if (!numIn || numIn <= 0) { setError('Enter a valid input quantity to process.'); return; }
+        if (numIn > sourceAvailable + 1e-6) { setError(`Only ${sourceAvailable} ${sourceUnit} of "${sourceGrade}" is available.`); return; }
+        if (!numOut || numOut <= 0) { setError('Enter a valid output quantity.'); return; }
+        if (targetGrade.trim() === sourceGrade && outputUnit === sourceUnit) {
+            setError('Target grade or output unit must differ from source.');
+            return;
+        }
+
         setSaving(true);
         const { error: err } = await segregateCrop(crop.id, {
-            farm_id: crop.farm_id, date, unit,
-            batches: valid.map(b => ({ grade: b.grade.trim(), quantity: parseFloat(b.quantity) })),
+            farm_id: crop.farm_id,
+            date,
+            source_grade: sourceGrade,
+            source_unit: sourceUnit,
+            unit: sourceUnit,
+            notes: notes.trim() || undefined,
+            batches: [{
+                grade: targetGrade.trim(),
+                quantity: numIn,
+                output_quantity: numOut,
+                output_unit: outputUnit,
+                notes: notes.trim() || undefined,
+            }],
         });
         setSaving(false);
         if (err) { setError(err); return; }
@@ -667,41 +790,174 @@ const SegregateModal = ({ crop, onClose, onSaved }) => {
         onClose();
     };
 
+    const yieldRatio = (parseFloat(inputQty) > 0 && parseFloat(outputQty) > 0)
+        ? (parseFloat(outputQty) / parseFloat(inputQty)).toFixed(2)
+        : null;
+
     return (
         <Modal onClose={onClose}>
-            <h2 className="text-2xl font-bold text-gray-800 mb-1">🗂️ Sort Harvest by Grade</h2>
-            <p className="text-gray-400 text-sm mb-2">{crop.name} — Unsorted stock: <span className="font-bold text-amber-600">{unsegQty} {unit}</span></p>
-            {remaining >= 0
-                ? <p className="text-green-700 text-sm font-semibold mb-5">Remaining to assign: {remaining} {unit}</p>
-                : <p className="text-red-600 text-sm font-semibold mb-5">Over by {Math.abs(remaining)} {unit} — reduce quantities</p>
-            }
+            <h2 className="text-2xl font-bold text-gray-800 mb-1">🗂️ Sort / Process Stock</h2>
+            <p className="text-gray-400 text-sm mb-4">{crop.name}{crop.variety ? ` · ${crop.variety}` : ''}</p>
+
+            {/* Mode Switcher */}
+            <div className="grid grid-cols-2 gap-1.5 bg-gray-100 p-1 rounded-xl mb-4">
+                <button
+                    type="button"
+                    onClick={() => { setMode('sort'); setError(''); }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${mode === 'sort' ? 'bg-white text-purple-700 shadow-xs' : 'text-gray-600 hover:text-gray-800'}`}>
+                    🗂️ Sort by Grade
+                </button>
+                <button
+                    type="button"
+                    onClick={() => { setMode('process'); setError(''); }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${mode === 'process' ? 'bg-white text-indigo-700 shadow-xs' : 'text-gray-600 hover:text-gray-800'}`}>
+                    ⚙️ Process / Convert Unit
+                </button>
+            </div>
+
             {error && <p className="text-red-600 text-sm bg-red-50 rounded-xl p-3 mb-4">{error}</p>}
+
             <form onSubmit={handleSubmit} className="space-y-4">
+                {buckets.length > 1 ? (
+                    <Field label="Source stock batch">
+                        <select value={sourceIdx} onChange={e => handleSourceChange(Number(e.target.value))}
+                            className="w-full border-2 border-gray-200 focus:border-purple-400 rounded-xl p-3 text-sm outline-none bg-white">
+                            {buckets.map((b, i) => (
+                                <option key={`${b.grade}-${b.unit}`} value={i}>
+                                    {b.grade} — {b.quantity} {b.unit} available
+                                </option>
+                            ))}
+                        </select>
+                    </Field>
+                ) : (
+                    <p className="text-sm text-gray-600">
+                        Source: <b className="text-gray-800">{sourceGrade}</b> — <span className="font-bold text-amber-600">{sourceAvailable} {sourceUnit}</span> available
+                    </p>
+                )}
+
                 <Field label="Date">
                     <Input type="date" value={date} onChange={e => setDate(e.target.value)} required />
                 </Field>
-                <div className="space-y-2">
-                    {batches.map((b, i) => (
-                        <div key={i} className="flex gap-2">
-                            <Input placeholder="Grade name (e.g. Grade A, Large Coconuts)" value={b.grade}
-                                onChange={e => setBatches(p => p.map((x, j) => j === i ? { ...x, grade: e.target.value } : x))} />
-                            <Input type="number" step="any" placeholder={`Qty (${unit})`} value={b.quantity}
-                                className="w-28"
-                                onChange={e => setBatches(p => p.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
-                            {batches.length > 1 && (
-                                <button type="button" onClick={() => setBatches(p => p.filter((_, j) => j !== i))}
-                                    className="text-red-400 hover:text-red-600 text-xl font-bold px-1">×</button>
-                            )}
+
+                {mode === 'sort' ? (
+                    <>
+                        {remainingSort >= 0
+                            ? <p className="text-green-700 text-sm font-semibold">Remaining to assign: {remainingSort} {sourceUnit}</p>
+                            : <p className="text-red-600 text-sm font-semibold">Over by {Math.abs(remainingSort)} {sourceUnit} — reduce quantities</p>
+                        }
+                        <div className="space-y-2">
+                            {batches.map((b, i) => (
+                                <div key={i} className="flex gap-2">
+                                    <Input placeholder="Grade name (e.g. Grade A, Large)" value={b.grade}
+                                        onChange={e => setBatches(p => p.map((x, j) => j === i ? { ...x, grade: e.target.value } : x))} />
+                                    <Input type="number" step="any" placeholder={`Qty (${sourceUnit})`} value={b.quantity}
+                                        className="w-28"
+                                        onChange={e => setBatches(p => p.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x))} />
+                                    {batches.length > 1 && (
+                                        <button type="button" onClick={() => setBatches(p => p.filter((_, j) => j !== i))}
+                                            className="text-red-400 hover:text-red-600 text-xl font-bold px-1">×</button>
+                                    )}
+                                </div>
+                            ))}
                         </div>
-                    ))}
-                </div>
-                <button type="button" onClick={() => setBatches(p => [...p, { grade: '', quantity: '' }])}
-                    className="text-green-600 font-semibold text-sm">+ Add Grade</button>
+                        <button type="button" onClick={() => setBatches(p => [...p, { grade: '', quantity: '' }])}
+                            className="text-green-600 font-semibold text-sm">+ Add Grade</button>
+                    </>
+                ) : (
+                    <>
+                        <Field label={`Quantity to Process (${sourceUnit}) *`}>
+                            <div className="flex gap-2">
+                                <Input
+                                    type="number"
+                                    step="any"
+                                    max={sourceAvailable}
+                                    placeholder={`e.g. ${Math.min(600, sourceAvailable)}`}
+                                    value={inputQty}
+                                    onChange={e => setInputQty(e.target.value)}
+                                    required
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setInputQty(String(sourceAvailable))}
+                                    className="px-3 py-2 text-xs font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl whitespace-nowrap">
+                                    Use All
+                                </button>
+                            </div>
+                            {remainingProcess < 0 && (
+                                <p className="text-red-600 text-xs font-semibold mt-1">
+                                    Exceeds available {sourceAvailable} {sourceUnit}
+                                </p>
+                            )}
+                        </Field>
+
+                        <Field label="Resulting Product / Grade *">
+                            <Input
+                                placeholder="e.g. Dehusked, Copra, Shelled, Dried"
+                                value={targetGrade}
+                                onChange={e => setTargetGrade(e.target.value)}
+                                required
+                            />
+                            <div className="flex flex-wrap gap-1.5 mt-2">
+                                {['Dehusked', 'Copra', 'Cleaned', 'Dried'].map(preset => (
+                                    <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={() => setTargetGrade(preset)}
+                                        className={`text-xs px-2.5 py-1 rounded-lg font-semibold border transition-colors ${targetGrade === preset ? 'bg-indigo-100 text-indigo-800 border-indigo-300' : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'}`}>
+                                        {preset}
+                                    </button>
+                                ))}
+                            </div>
+                        </Field>
+
+                        <div className="grid grid-cols-2 gap-3">
+                            <Field label={`Output Quantity (${outputUnit}) *`}>
+                                <Input
+                                    type="number"
+                                    step="any"
+                                    placeholder="e.g. 250"
+                                    value={outputQty}
+                                    onChange={e => setOutputQty(e.target.value)}
+                                    required
+                                />
+                            </Field>
+                            <Field label="Output Unit *">
+                                <select value={outputUnit} onChange={e => setOutputUnit(e.target.value)}
+                                    className="w-full border-2 border-gray-200 focus:border-indigo-400 rounded-xl p-3 text-sm outline-none bg-white">
+                                    {UNIT_OPTIONS.map(o => (
+                                        <option key={o.value} value={o.value}>{o.label}</option>
+                                    ))}
+                                </select>
+                            </Field>
+                        </div>
+
+                        <Field label="Notes (Optional)">
+                            <Input placeholder="e.g. Dehusked for wholesale market" value={notes} onChange={e => setNotes(e.target.value)} />
+                        </Field>
+
+                        {parseFloat(inputQty) > 0 && parseFloat(outputQty) > 0 && targetGrade.trim() && (
+                            <div className="bg-indigo-50 border-2 border-indigo-200 rounded-xl p-3.5 text-center">
+                                <p className="text-xs text-indigo-600 font-semibold mb-1">Conversion Preview</p>
+                                <p className="text-sm font-bold text-indigo-900">
+                                    {inputQty} {sourceUnit} ({sourceGrade}) → {outputQty} {outputUnit} ({targetGrade.trim()})
+                                </p>
+                                {yieldRatio && (
+                                    <p className="text-xs text-indigo-600 mt-0.5">
+                                        Yield: {yieldRatio} {outputUnit} per {sourceUnit}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                    </>
+                )}
+
                 <div className="flex gap-3 pt-2">
                     <button type="button" onClick={onClose} className="flex-1 py-3 border-2 border-gray-200 rounded-xl text-gray-600 font-semibold">Cancel</button>
-                    <button type="submit" disabled={saving || remaining < 0}
-                        className="flex-1 py-3 bg-purple-500 hover:bg-purple-600 text-white rounded-xl font-bold disabled:opacity-50">
-                        {saving ? 'Saving…' : 'Save'}
+                    <button
+                        type="submit"
+                        disabled={saving || (mode === 'sort' ? remainingSort < 0 : remainingProcess < 0)}
+                        className={`flex-1 py-3 text-white rounded-xl font-bold disabled:opacity-50 ${mode === 'process' ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-purple-500 hover:bg-purple-600'}`}>
+                        {saving ? 'Saving…' : (mode === 'process' ? 'Convert Stock' : 'Save')}
                     </button>
                 </div>
             </form>
@@ -734,6 +990,12 @@ const HistoryModal = ({ crop, onClose }) => {
         planting: 'bg-emerald-50 border-emerald-200'
     };
 
+    const isUnitConversion = (h) =>
+        h.type === 'segregation' && (
+            (h.output_unit && h.output_unit !== h.unit) ||
+            (h.output_quantity != null && Math.abs(Number(h.output_quantity) - Number(h.quantity)) > 1e-6)
+        );
+
     return (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={onClose}>
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
@@ -747,39 +1009,58 @@ const HistoryModal = ({ crop, onClose }) => {
                 <div className="flex-1 overflow-y-auto p-4 space-y-3">
                     {loading ? <Spinner /> : history.length === 0
                         ? <p className="text-gray-400 text-center py-10">No activity recorded yet.</p>
-                        : history.map((h, i) => (
-                            <div key={i} className={`flex gap-3 p-4 rounded-xl border-2 ${color[h.type] || 'bg-gray-50 border-gray-200'}`}>
-                                <span className="text-2xl">{h.type === 'planting' ? (h.action === 'buy' ? '🛒' : '🌱') : (icon[h.type] || '•')}</span>
-                                <div className="flex-1">
-                                    <div className="flex justify-between items-start">
-                                        <p className="font-bold text-gray-800 capitalize">
-                                            {h.type === 'planting' 
-                                                ? (h.action === 'buy' 
-                                                    ? (Number(h.total_amount) > 0 ? 'Seed / Sapling Purchase' : 'Farm-Sourced Seed Inflow') 
-                                                    : 'Field Planting / Sowing') 
-                                                : h.type}
-                                        </p>
-                                        <p className="text-xs text-gray-400 font-medium">{h.date?.split('T')[0]}</p>
-                                    </div>
-                                    {h.type === 'planting' && (
-                                        <p className="text-sm text-gray-600 mt-0.5">
-                                            {h.action === 'buy' ? (
-                                                Number(h.total_amount) > 0 ? (
-                                                    <>Bought <b>{h.quantity} {h.unit}</b> for ₹{Number(h.total_amount).toLocaleString('en-IN')}{h.notes ? ` · ${h.notes}` : ''}</>
+                        : history.map((h, i) => {
+                            const converted = isUnitConversion(h);
+                            return (
+                                <div key={i} className={`flex gap-3 p-4 rounded-xl border-2 ${converted ? 'bg-indigo-50 border-indigo-200' : (color[h.type] || 'bg-gray-50 border-gray-200')}`}>
+                                    <span className="text-2xl">
+                                        {converted ? '⚙️' : (h.type === 'planting' ? (h.action === 'buy' ? '🛒' : '🌱') : (icon[h.type] || '•'))}
+                                    </span>
+                                    <div className="flex-1">
+                                        <div className="flex justify-between items-start">
+                                            <p className="font-bold text-gray-800 capitalize">
+                                                {converted
+                                                    ? 'Processing / Unit Conversion'
+                                                    : h.type === 'planting'
+                                                        ? (h.action === 'buy'
+                                                            ? (Number(h.total_amount) > 0 ? 'Seed / Sapling Purchase' : 'Farm-Sourced Seed Inflow')
+                                                            : 'Field Planting / Sowing')
+                                                        : h.type === 'segregation'
+                                                            ? 'Grade Sorting'
+                                                            : h.type}
+                                            </p>
+                                            <p className="text-xs text-gray-400 font-medium">{h.date?.split('T')[0]}</p>
+                                        </div>
+                                        {h.type === 'planting' && (
+                                            <p className="text-sm text-gray-600 mt-0.5">
+                                                {h.action === 'buy' ? (
+                                                    Number(h.total_amount) > 0 ? (
+                                                        <>Bought <b>{h.quantity} {h.unit}</b> for ₹{Number(h.total_amount).toLocaleString('en-IN')}{h.notes ? ` · ${h.notes}` : ''}</>
+                                                    ) : (
+                                                        <>Farm-Sourced <b>{h.quantity} {h.unit}</b> <span className="text-xs bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-medium">₹0 Farm Stock</span>{h.notes ? ` · ${h.notes}` : ''}</>
+                                                    )
                                                 ) : (
-                                                    <>Farm-Sourced <b>{h.quantity} {h.unit}</b> <span className="text-xs bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-medium">₹0 Farm Stock</span>{h.notes ? ` · ${h.notes}` : ''}</>
-                                                )
+                                                    <>Planted <b>{h.quantity} {h.unit}</b> in field{h.notes ? ` · ${h.notes}` : ''}</>
+                                                )}
+                                            </p>
+                                        )}
+                                        {h.type === 'harvest' && <p className="text-sm text-gray-600 mt-0.5">Harvested <b>{h.quantity} {h.unit}</b> · {h.grade}{h.notes ? ` (${h.notes})` : ''}</p>}
+                                        {h.type === 'sale' && <p className="text-sm text-gray-600 mt-0.5">Sold <b>{h.quantity} {h.unit}</b> ({h.grade}) for <b>₹{Number(h.total_amount).toLocaleString('en-IN')}</b>{h.buyer_name ? ` to ${h.buyer_name}` : ''}</p>}
+                                        {h.type === 'segregation' && (
+                                            converted ? (
+                                                <p className="text-sm text-gray-600 mt-0.5">
+                                                    Processed <b>{h.quantity} {h.unit}</b> ({h.source_grade}) → <b>{h.output_quantity} {h.output_unit}</b> ({h.target_grade}){h.notes ? ` · ${h.notes}` : ''}
+                                                </p>
                                             ) : (
-                                                <>Planted <b>{h.quantity} {h.unit}</b> in field{h.notes ? ` · ${h.notes}` : ''}</>
-                                            )}
-                                        </p>
-                                    )}
-                                    {h.type === 'harvest' && <p className="text-sm text-gray-600 mt-0.5">Harvested <b>{h.quantity} {h.unit}</b> · {h.grade}{h.notes ? ` (${h.notes})` : ''}</p>}
-                                    {h.type === 'sale' && <p className="text-sm text-gray-600 mt-0.5">Sold <b>{h.quantity} {h.unit}</b> ({h.grade}) for <b>₹{Number(h.total_amount).toLocaleString('en-IN')}</b>{h.buyer_name ? ` to ${h.buyer_name}` : ''}</p>}
-                                    {h.type === 'segregation' && <p className="text-sm text-gray-600 mt-0.5">Sorted <b>{h.quantity} {h.unit}</b> · {h.source_grade} → {h.target_grade}</p>}
+                                                <p className="text-sm text-gray-600 mt-0.5">
+                                                    Sorted <b>{h.quantity} {h.unit}</b> · {h.source_grade} → {h.target_grade}{h.notes ? ` · ${h.notes}` : ''}
+                                                </p>
+                                            )
+                                        )}
+                                    </div>
                                 </div>
-                            </div>
-                        ))
+                            );
+                        })
                     }
                 </div>
             </div>
@@ -1198,11 +1479,21 @@ const BuyPlantingMaterialModal = ({ crop, onClose, onSaved }) => {
 
 // ── Crop Card ─────────────────────────────────────────────────────────────────
 const CropCard = ({ crop, onAction, onArchive, isFirst }) => {
-    const available = Number(crop.total_harvested) - Number(crop.total_sold);
-    const hasUnsegregated = Number(crop.inventory?.['Unsegregated'] || 0) > 0;
-    const grades = crop.inventory
-        ? Object.entries(crop.inventory).filter(([, q]) => Number(q) > 0)
-        : [];
+    const stockBuckets = getCropStockBuckets(crop);
+    const hasStock = stockBuckets.length > 0;
+
+    // Group available stock by unit so mixed units (e.g. pieces + kg) are never summed together
+    const availableByUnit = {};
+    stockBuckets.forEach(b => {
+        availableByUnit[b.unit] = Math.round(((availableByUnit[b.unit] || 0) + Number(b.quantity)) * 10000) / 10000;
+    });
+    const availableUnitEntries = Object.entries(availableByUnit);
+    const availableSummaryText = availableUnitEntries.length > 0
+        ? availableUnitEntries.map(([u, q]) => `${q} ${u}`).join(' · ')
+        : `0 ${crop.harvest_unit || ''}`.trim();
+
+    const harvestedSummary = formatUnitTotals(crop.harvested_by_unit, crop.total_harvested, crop.harvest_unit);
+    const soldSummary = formatUnitTotals(crop.sold_by_unit, crop.total_sold, crop.harvest_unit);
     
     const isPerennial = crop.crop_type === 'perennial';
     const nurseryStock = Number(crop.nursery_stock || 0);
@@ -1239,31 +1530,40 @@ const CropCard = ({ crop, onAction, onArchive, isFirst }) => {
 
                 {/* Crop Produce Inventory panel (Harvest & Sales) */}
                 <div id={isFirst ? "demo-crop-produce-panel" : undefined} className="bg-green-50/70 border border-green-200/90 rounded-xl p-3.5 mb-3">
-                    <div className="flex justify-between items-center mb-1">
+                    <div className="flex justify-between items-center mb-1 gap-2">
                         <span className="text-[11px] font-bold text-green-900 uppercase tracking-wider flex items-center gap-1">
                             🌾 Harvested Crop Produce
                         </span>
-                        <div className="text-right text-[11px] text-green-700 font-medium flex gap-2">
-                            <span>Harvested: <b>{crop.total_harvested} {crop.harvest_unit || ''}</b></span>
-                            <span>Sold: <b>{crop.total_sold} {crop.harvest_unit || ''}</b></span>
+                        <div className="text-right text-[11px] text-green-700 font-medium flex flex-wrap justify-end gap-2">
+                            <span>Harvested: <b>{harvestedSummary}</b></span>
+                            <span>Sold: <b>{soldSummary}</b></span>
                         </div>
                     </div>
-                    <div className="flex justify-between items-baseline mb-2">
-                        <div className="flex items-baseline gap-1.5">
+                    <div className="flex justify-between items-baseline mb-2 gap-2">
+                        <div className="flex flex-wrap items-baseline gap-1.5">
                             <span className="text-xs text-green-800 font-semibold">Available for Sale:</span>
-                            <span className="text-xl font-black text-green-900">{available} <span className="text-sm font-bold text-green-700">{crop.harvest_unit || ''}</span></span>
+                            {availableUnitEntries.length <= 1 ? (
+                                <span className="text-xl font-black text-green-900">
+                                    {availableUnitEntries[0]?.[1] ?? 0}{' '}
+                                    <span className="text-sm font-bold text-green-700">{availableUnitEntries[0]?.[0] || crop.harvest_unit || ''}</span>
+                                </span>
+                            ) : (
+                                <span className="text-base font-black text-green-900">
+                                    {availableSummaryText}
+                                </span>
+                            )}
                         </div>
-                        {available === 0 && Number(crop.total_harvested) > 0 && (
+                        {!hasStock && Number(crop.total_harvested) > 0 && (
                             <span className="text-[11px] text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md font-semibold">
                                 Sold Out
                             </span>
                         )}
                     </div>
-                    {grades.length > 0 ? (
+                    {stockBuckets.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5 pt-1.5 border-t border-green-200/60">
-                            {grades.map(([grade, qty]) => (
-                                <span key={grade} className={`text-xs px-2 py-0.5 rounded-lg font-semibold ${grade === 'Unsegregated' ? 'bg-amber-100 text-amber-800 border border-amber-300' : 'bg-white text-green-800 border border-green-200 shadow-2xs'}`}>
-                                    {grade}: {qty} {crop.harvest_unit || ''}
+                            {stockBuckets.map((b) => (
+                                <span key={`${b.grade}-${b.unit}`} className={`text-xs px-2 py-0.5 rounded-lg font-semibold ${b.grade === 'Unsegregated' ? 'bg-amber-100 text-amber-800 border border-amber-300' : (b.unit !== crop.harvest_unit ? 'bg-indigo-50 text-indigo-800 border border-indigo-200 shadow-2xs' : 'bg-white text-green-800 border border-green-200 shadow-2xs')}`}>
+                                    {b.grade}: {b.quantity} {b.unit}
                                 </span>
                             ))}
                         </div>
@@ -1274,7 +1574,7 @@ const CropCard = ({ crop, onAction, onArchive, isFirst }) => {
                     )}
                 </div>
 
-                {/* Primary Produce Actions (Harvest, Sell, Sort) */}
+                {/* Primary Produce Actions (Harvest, Sort / Process, Sell) */}
                 <div className="space-y-2 mb-3">
                     <div className="flex gap-2">
                         <button
@@ -1283,21 +1583,21 @@ const CropCard = ({ crop, onAction, onArchive, isFirst }) => {
                             className="flex-1 py-2.5 bg-amber-400 hover:bg-amber-500 text-white rounded-xl font-bold text-sm transition-all shadow-xs active:scale-95 flex items-center justify-center gap-1.5">
                             🌾 Record Harvest
                         </button>
-                        {hasUnsegregated && (
+                        {hasStock && (
                             <button
                                 id={isFirst ? "demo-crop-segregate-btn" : undefined}
                                 onClick={() => onAction('segregate')}
                                 className="py-2.5 px-3 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-xl font-semibold text-xs transition-all active:scale-95 flex items-center justify-center gap-1">
-                                <span>🗂️</span> Sort Grade
+                                <span>⚙️</span> Sort / Process
                             </button>
                         )}
                     </div>
-                    {available > 0 && (
+                    {hasStock && (
                         <button
                             id={isFirst ? "demo-crop-sell-btn" : undefined}
                             onClick={() => onAction('sell')}
                             className="w-full py-2.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl font-bold text-sm transition-all shadow-xs active:scale-95 flex items-center justify-center gap-1.5">
-                            💰 Sell Crop ({available} {crop.harvest_unit || 'in stock'})
+                            💰 Sell Crop ({availableSummaryText})
                         </button>
                     )}
                 </div>
