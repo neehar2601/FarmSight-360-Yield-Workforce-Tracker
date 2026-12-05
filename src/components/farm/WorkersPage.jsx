@@ -27,6 +27,7 @@ const TX_TYPE_BADGES = {
 const ACTIVITY_TYPES = [
     { value: 'GENERAL',      label: 'General',       emoji: '👷' },
     { value: 'PLUCKING',     label: 'Plucking',      emoji: '🌿' },
+    { value: 'DEHUSKING',    label: 'Dehusking',     emoji: '🥥' },
     { value: 'FERTILISATION',label: 'Fertilisation', emoji: '🌱' },
     { value: 'SPRAY',        label: 'Spraying',      emoji: '💦' },
     { value: 'MULCHING',     label: 'Mulching',      emoji: '🍂' },
@@ -35,6 +36,7 @@ const ACTIVITY_TYPES = [
     { value: 'IRRIGATION',   label: 'Irrigation',    emoji: '💧' },
 ];
 const ACTIVITY_MAP = Object.fromEntries(ACTIVITY_TYPES.map(a => [a.value, a]));
+const WORK_UNITS = ['kg', 'trees', 'pieces', 'bags', 'acres', 'hours', 'units'];
 
 // ─── WorkerModal ──────────────────────────────────────────────────────────────
 const WorkerModal = ({ worker, farmId, onClose, onSaved }) => {
@@ -621,22 +623,57 @@ const AllInOneWorkerCard = ({
     const [savingAtt, setSavingAtt] = useState(false);
     const [activityType, setActivityType] = useState(worker.today_activity_type || 'GENERAL');
     const [cropId, setCropId] = useState(worker.today_crop_id || '');
+    const [wageType, setWageType] = useState(worker.today_wage_type || 'DAILY');
+    const [workQty, setWorkQty] = useState(worker.today_work_quantity != null ? String(worker.today_work_quantity) : '');
+    const [workUnit, setWorkUnit] = useState(worker.today_work_unit || 'kg');
+    const [unitRate, setUnitRate] = useState(worker.today_unit_rate != null ? String(worker.today_unit_rate) : '');
+    const [wageErr, setWageErr] = useState('');
     const todayStr = today();
     const lockDate = worker.settled_through || worker.last_payout_date || null;
     const isTodaySettled = Boolean(lockDate && todayStr <= lockDate);
 
-    // Sync activity/crop if the worker prop changes (e.g., after reload)
+    // Sync activity/crop/wage if the worker prop changes (e.g., after reload)
     useEffect(() => {
         setActivityType(worker.today_activity_type || 'GENERAL');
         setCropId(worker.today_crop_id || '');
-    }, [worker.today_activity_type, worker.today_crop_id]);
+        setWageType(worker.today_wage_type || 'DAILY');
+        setWorkQty(worker.today_work_quantity != null ? String(worker.today_work_quantity) : '');
+        setWorkUnit(worker.today_work_unit || 'kg');
+        setUnitRate(worker.today_unit_rate != null ? String(worker.today_unit_rate) : '');
+    }, [
+        worker.today_activity_type, worker.today_crop_id,
+        worker.today_wage_type, worker.today_work_quantity, worker.today_work_unit, worker.today_unit_rate
+    ]);
+
+    const pieceRateTotal = (parseFloat(workQty) > 0 && parseFloat(unitRate) >= 0 && unitRate !== '')
+        ? Math.round(parseFloat(workQty) * parseFloat(unitRate) * 100) / 100
+        : null;
+
+    const buildWagePayload = (status, mode = wageType) => {
+        if (status === 'A' || mode !== 'PIECE_RATE') return { wage_type: 'DAILY' };
+        if (parseFloat(workQty) > 0 && unitRate !== '' && parseFloat(unitRate) >= 0) {
+            return {
+                wage_type: 'PIECE_RATE',
+                work_quantity: parseFloat(workQty),
+                work_unit: workUnit,
+                unit_rate: parseFloat(unitRate),
+            };
+        }
+        return null;
+    };
 
     const handleAttendance = async (status) => {
         if (isTodaySettled) return;
+        setWageErr('');
+        const wp = buildWagePayload(status, status === 'A' ? 'DAILY' : wageType);
+        if (status !== 'A' && wageType === 'PIECE_RATE' && !wp) {
+            setWageErr('Enter quantity & rate per unit first, or switch to Daily wage.');
+            return;
+        }
         setSavingAtt(true);
         const finalActivity = status === 'A' ? 'GENERAL' : activityType;
         const finalCropId = status === 'A' ? null : (cropId || null);
-        await onMarkAttendance(worker.id, status, finalActivity, finalCropId);
+        await onMarkAttendance(worker.id, status, finalActivity, finalCropId, wp || { wage_type: 'DAILY' });
         setSavingAtt(false);
     };
 
@@ -645,8 +682,10 @@ const AllInOneWorkerCard = ({
         setActivityType(newActivity);
         // If already marked P or H today, immediately persist the change
         if (worker.today_status && worker.today_status !== 'A') {
+            const wp = buildWagePayload(worker.today_status);
+            if (!wp) return;
             setSavingAtt(true);
-            await onMarkAttendance(worker.id, worker.today_status, newActivity, cropId || null);
+            await onMarkAttendance(worker.id, worker.today_status, newActivity, cropId || null, wp);
             setSavingAtt(false);
         }
     };
@@ -656,10 +695,37 @@ const AllInOneWorkerCard = ({
         setCropId(newCropId);
         // If already marked P or H today, immediately persist the change
         if (worker.today_status && worker.today_status !== 'A') {
+            const wp = buildWagePayload(worker.today_status);
+            if (!wp) return;
             setSavingAtt(true);
-            await onMarkAttendance(worker.id, worker.today_status, activityType, newCropId || null);
+            await onMarkAttendance(worker.id, worker.today_status, activityType, newCropId || null, wp);
             setSavingAtt(false);
         }
+    };
+
+    const handleWageModeSwitch = async (nextMode) => {
+        if (isTodaySettled) return;
+        setWageErr('');
+        setWageType(nextMode);
+        if (nextMode === 'DAILY' && worker.today_status && worker.today_status !== 'A') {
+            setSavingAtt(true);
+            await onMarkAttendance(worker.id, worker.today_status, activityType, cropId || null, { wage_type: 'DAILY' });
+            setSavingAtt(false);
+        }
+    };
+
+    const handleSavePieceRate = async () => {
+        if (isTodaySettled) return;
+        const wp = buildWagePayload('P', 'PIECE_RATE');
+        if (!wp) {
+            setWageErr('Enter valid quantity (> 0) and rate (₹).');
+            return;
+        }
+        setWageErr('');
+        setSavingAtt(true);
+        const targetStatus = (worker.today_status && worker.today_status !== 'A') ? worker.today_status : 'P';
+        await onMarkAttendance(worker.id, targetStatus, activityType, cropId || null, wp);
+        setSavingAtt(false);
     };
 
     const actInfo = ACTIVITY_MAP[activityType] || ACTIVITY_MAP['GENERAL'];
@@ -773,6 +839,87 @@ const AllInOneWorkerCard = ({
                                 </select>
                             </div>
                         )}
+                        {/* Wage Mode: Daily vs Piece-Rate (e.g. Arecanut dehusking kg*rate, Coconut plucking trees*rate) */}
+                        <div className="space-y-1.5 pt-1 border-t border-gray-200/70">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] text-gray-500 font-medium whitespace-nowrap">💰 Today's Wage:</span>
+                                <div className="flex gap-1">
+                                    <button
+                                        type="button"
+                                        disabled={isTodaySettled || savingAtt}
+                                        onClick={() => handleWageModeSwitch('DAILY')}
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-all ${
+                                            wageType === 'DAILY'
+                                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                                : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-400'
+                                        } ${isTodaySettled ? 'opacity-60 cursor-not-allowed' : ''}`}>
+                                        Daily ({fmtCurr(worker.per_day_salary)})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={isTodaySettled || savingAtt}
+                                        onClick={() => handleWageModeSwitch('PIECE_RATE')}
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-all ${
+                                            wageType === 'PIECE_RATE'
+                                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                                : 'bg-white text-gray-600 border-gray-200 hover:border-indigo-400'
+                                        } ${isTodaySettled ? 'opacity-60 cursor-not-allowed' : ''}`}>
+                                        ⚖️ Piece-Rate
+                                    </button>
+                                </div>
+                            </div>
+                            {wageType === 'PIECE_RATE' && (
+                                <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg p-2 space-y-1.5">
+                                    <div className="grid grid-cols-12 gap-1.5 items-center">
+                                        <input
+                                            type="number"
+                                            step="any"
+                                            min="0"
+                                            disabled={isTodaySettled || savingAtt}
+                                            placeholder="Qty"
+                                            value={workQty}
+                                            onChange={e => setWorkQty(e.target.value)}
+                                            className="col-span-3 text-[11px] border border-indigo-200 rounded-md px-2 py-1 bg-white focus:border-indigo-400 focus:outline-none"
+                                        />
+                                        <select
+                                            disabled={isTodaySettled || savingAtt}
+                                            value={workUnit}
+                                            onChange={e => setWorkUnit(e.target.value)}
+                                            className="col-span-3 text-[11px] border border-indigo-200 rounded-md px-1.5 py-1 bg-white focus:border-indigo-400 focus:outline-none">
+                                            {WORK_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
+                                        </select>
+                                        <input
+                                            type="number"
+                                            step="any"
+                                            min="0"
+                                            disabled={isTodaySettled || savingAtt}
+                                            placeholder="₹/unit"
+                                            value={unitRate}
+                                            onChange={e => setUnitRate(e.target.value)}
+                                            className="col-span-3 text-[11px] border border-indigo-200 rounded-md px-2 py-1 bg-white focus:border-indigo-400 focus:outline-none"
+                                        />
+                                        <button
+                                            type="button"
+                                            disabled={isTodaySettled || savingAtt || pieceRateTotal === null}
+                                            onClick={handleSavePieceRate}
+                                            className="col-span-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-[10px] font-bold disabled:opacity-50">
+                                            {savingAtt ? '…' : 'Save'}
+                                        </button>
+                                    </div>
+                                    <div className="flex items-center justify-between text-[10px]">
+                                        <span className="text-indigo-700 font-semibold">
+                                            {pieceRateTotal !== null
+                                                ? `${workQty} ${workUnit} × ₹${unitRate} = ${fmtCurr(pieceRateTotal)}`
+                                                : 'e.g. 50 kg × ₹12 (dehusking) or 25 trees × ₹40'}
+                                        </span>
+                                        {worker.today_wage_type === 'PIECE_RATE' && worker.today_custom_wage != null && (
+                                            <span className="text-emerald-700 font-bold">Saved: {fmtCurr(worker.today_custom_wage)}</span>
+                                        )}
+                                    </div>
+                                    {wageErr && <p className="text-[10px] text-rose-600 font-medium">{wageErr}</p>}
+                                </div>
+                            )}
+                        </div>
                     </div>
                 )}
             </div>
@@ -839,20 +986,39 @@ const CellEditPopover = ({ worker, date, cell, crops, farmId, onSaved, onClose }
     const [status,   setStatus]   = useState(cell?.status   || 'P');
     const [activity, setActivity] = useState(cell?.activity || 'GENERAL');
     const [cropId,   setCropId]   = useState(cell?.cropId   || '');
+    const [wageType, setWageType] = useState(cell?.wageType || 'DAILY');
+    const [workQty,  setWorkQty]  = useState(cell?.workQuantity != null ? String(cell.workQuantity) : '');
+    const [workUnit, setWorkUnit] = useState(cell?.workUnit || 'kg');
+    const [unitRate, setUnitRate] = useState(cell?.unitRate != null ? String(cell.unitRate) : '');
     const [saving,   setSaving]   = useState(false);
     const [error,    setError]    = useState('');
 
+    const pieceRateTotal = (parseFloat(workQty) > 0 && unitRate !== '' && parseFloat(unitRate) >= 0)
+        ? Math.round(parseFloat(workQty) * parseFloat(unitRate) * 100) / 100
+        : null;
+
     const save = async () => {
-        setSaving(true);
         setError('');
-        const res = await upsertAttendance({
+        const payload = {
             worker_id:     worker.id,
             farm_id:       farmId,
             date,
             status,
             activity_type: status === 'A' ? 'GENERAL' : activity,
             crop_id:       status === 'A' ? null : (cropId || null),
-        });
+            wage_type:     status === 'A' ? 'DAILY' : wageType,
+        };
+        if (status !== 'A' && wageType === 'PIECE_RATE') {
+            if (!(parseFloat(workQty) > 0) || unitRate === '' || !(parseFloat(unitRate) >= 0)) {
+                setError('Enter valid quantity (> 0) and rate per unit (₹).');
+                return;
+            }
+            payload.work_quantity = parseFloat(workQty);
+            payload.work_unit = workUnit;
+            payload.unit_rate = parseFloat(unitRate);
+        }
+        setSaving(true);
+        const res = await upsertAttendance(payload);
         setSaving(false);
         if (res?.error) {
             setError(res.error);
@@ -948,6 +1114,59 @@ const CellEditPopover = ({ worker, date, cell, crops, farmId, onSaved, onClose }
                                 </select>
                             </div>
                         )}
+
+                        {/* Wage Mode: Daily vs Piece-Rate */}
+                        <div className="space-y-2 pt-1 border-t border-gray-100">
+                            <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">💰 Wage Mode</p>
+                            <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setWageType('DAILY')}
+                                    className={`py-1.5 text-[11px] font-bold rounded-lg border transition-all ${
+                                        wageType === 'DAILY'
+                                            ? 'bg-emerald-600 text-white border-emerald-600'
+                                            : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-400'
+                                    }`}>
+                                    Daily ({fmtCurr(worker.per_day_salary)})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setWageType('PIECE_RATE')}
+                                    className={`py-1.5 text-[11px] font-bold rounded-lg border transition-all ${
+                                        wageType === 'PIECE_RATE'
+                                            ? 'bg-indigo-600 text-white border-indigo-600'
+                                            : 'bg-white text-gray-600 border-gray-200 hover:border-indigo-400'
+                                    }`}>
+                                    ⚖️ Piece-Rate
+                                </button>
+                            </div>
+                            {wageType === 'PIECE_RATE' && (
+                                <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-2.5 space-y-2">
+                                    <div className="grid grid-cols-3 gap-1.5">
+                                        <input
+                                            type="number" step="any" min="0" placeholder="Qty"
+                                            value={workQty} onChange={e => setWorkQty(e.target.value)}
+                                            className="text-xs border border-indigo-200 rounded-lg px-2 py-1.5 bg-white focus:border-indigo-400 focus:outline-none"
+                                        />
+                                        <select
+                                            value={workUnit} onChange={e => setWorkUnit(e.target.value)}
+                                            className="text-xs border border-indigo-200 rounded-lg px-1.5 py-1.5 bg-white focus:border-indigo-400 focus:outline-none">
+                                            {WORK_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
+                                        </select>
+                                        <input
+                                            type="number" step="any" min="0" placeholder="₹/unit"
+                                            value={unitRate} onChange={e => setUnitRate(e.target.value)}
+                                            className="text-xs border border-indigo-200 rounded-lg px-2 py-1.5 bg-white focus:border-indigo-400 focus:outline-none"
+                                        />
+                                    </div>
+                                    <p className="text-[11px] font-semibold text-indigo-800 text-center">
+                                        {pieceRateTotal !== null
+                                            ? `${workQty} ${workUnit} × ₹${unitRate} = ${fmtCurr(pieceRateTotal)}`
+                                            : 'e.g. 50 kg × ₹12 or 25 trees × ₹40'}
+                                    </p>
+                                </div>
+                            )}
+                        </div>
                     </>
                 )}
 
@@ -1012,8 +1231,13 @@ const MonthlyAttendance = ({ workers, farmId, crops, month: controlledMonth, set
         if (dayNum) {
             attMap[r.worker_id][dayNum] = {
                 status:   r.status,
-                activity: r.activity_type,
-                cropId:   r.crop_id,
+                activity:     r.activity_type,
+                cropId:       r.crop_id,
+                wageType:     r.wage_type || 'DAILY',
+                workQuantity: r.work_quantity,
+                workUnit:     r.work_unit,
+                unitRate:     r.unit_rate,
+                customWage:   r.custom_wage,
             };
         }
     });
@@ -1024,15 +1248,23 @@ const MonthlyAttendance = ({ workers, farmId, crops, month: controlledMonth, set
         A: 'bg-rose-400 text-white',
     };
 
-    // Monthly summary per worker
+    // Monthly summary per worker (honouring piece-rate custom wages per day)
     const summary = workers.map(w => {
         const wAtt = attMap[w.id] || {};
-        const p = Object.values(wAtt).filter(v => v.status === 'P').length;
-        const h = Object.values(wAtt).filter(v => v.status === 'H').length;
-        const a = Object.values(wAtt).filter(v => v.status === 'A').length;
+        const entries = Object.values(wAtt);
+        const p = entries.filter(v => v.status === 'P').length;
+        const h = entries.filter(v => v.status === 'H').length;
+        const a = entries.filter(v => v.status === 'A').length;
         const worked = p * 1.0 + h * 0.5;
-        const earned = worked * parseFloat(w.per_day_salary || 0);
-        return { ...w, p, h, a, worked, earned };
+        const dailyRate = parseFloat(w.per_day_salary || 0);
+        const earned = entries.reduce((sum, v) => {
+            if (v.status === 'A') return sum;
+            if (v.wageType === 'PIECE_RATE' && v.customWage != null) return sum + Number(v.customWage);
+            if (v.status === 'P') return sum + dailyRate;
+            if (v.status === 'H') return sum + dailyRate * 0.5;
+            return sum;
+        }, 0);
+        return { ...w, p, h, a, worked, earned: Math.round(earned * 100) / 100 };
     });
 
     return (
@@ -1048,6 +1280,7 @@ const MonthlyAttendance = ({ workers, farmId, crops, month: controlledMonth, set
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs">
                     <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-emerald-500 inline-block"></span> Present</span>
+                    <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-indigo-600 inline-block"></span> Piece-Rate</span>
                     <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-amber-400 inline-block"></span> Half Day</span>
                     <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-rose-400 inline-block"></span> Absent</span>
                     <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-gray-200 inline-block"></span> Not Marked</span>
@@ -1110,6 +1343,12 @@ const MonthlyAttendance = ({ workers, farmId, crops, month: controlledMonth, set
                                             const settled = !future && Boolean(wLockDate && dateStr <= wLockDate);
                                             const locked = future || settled;
                                             const statusLabel = cell ? (cell.status === 'P' ? 'Present' : cell.status === 'H' ? 'Half Day' : 'Absent') : 'Not marked';
+                                            const isPieceRate = cell?.wageType === 'PIECE_RATE' && cell?.customWage != null;
+                                            const pieceLabel = isPieceRate
+                                                ? (cell.workQuantity && cell.unitRate != null
+                                                    ? `⚖️ ${cell.workQuantity} ${cell.workUnit || 'units'} × ₹${cell.unitRate} = ${fmtCurr(cell.customWage)}`
+                                                    : `⚖️ Piece-Rate: ${fmtCurr(cell.customWage)}`)
+                                                : null;
                                             const tooltip = future
                                                 ? 'Future date — cannot mark attendance'
                                                 : settled
@@ -1118,11 +1357,13 @@ const MonthlyAttendance = ({ workers, farmId, crops, month: controlledMonth, set
                                                         statusLabel,
                                                         actInfo ? `${actInfo.emoji} ${actInfo.label}` : null,
                                                         cropName ? `🌾 ${cropName}` : null,
+                                                        pieceLabel,
                                                       ].filter(Boolean).join(' · ')
                                                     : [
                                                         statusLabel,
                                                         actInfo ? `${actInfo.emoji} ${actInfo.label}` : null,
                                                         cropName ? `🌾 ${cropName}` : null,
+                                                        pieceLabel,
                                                       ].filter(Boolean).join(' · ');
                                             return (
                                                 <td key={d} className="p-0.5 text-center">
@@ -1138,7 +1379,7 @@ const MonthlyAttendance = ({ workers, farmId, crops, month: controlledMonth, set
                                                                         ? `${STATUS_STYLE[cell.status] || 'bg-gray-200 text-gray-400'} opacity-60 cursor-not-allowed ring-1 ring-inset ring-black/10`
                                                                         : 'bg-gray-100 text-gray-300 opacity-60 cursor-not-allowed'
                                                                     : cell
-                                                                        ? `${STATUS_STYLE[cell.status] || 'bg-gray-200 text-gray-400'} hover:ring-2 hover:ring-offset-1 hover:ring-green-400`
+                                                                        ? `${isPieceRate ? 'bg-indigo-600 text-white' : (STATUS_STYLE[cell.status] || 'bg-gray-200 text-gray-400')} hover:ring-2 hover:ring-offset-1 hover:ring-green-400`
                                                                         : 'bg-gray-100 hover:bg-gray-200 hover:ring-2 hover:ring-offset-1 hover:ring-green-400'
                                                         }`}>
                                                         {future ? null : cell ? (
@@ -1326,7 +1567,7 @@ export default function WorkersPage() {
 
     useEffect(() => { loadWorkers(); }, [loadWorkers]);
 
-    const handleMarkAttendance = async (workerId, status, activityType = 'GENERAL', cropId = null) => {
+    const handleMarkAttendance = async (workerId, status, activityType = 'GENERAL', cropId = null, wagePayload = { wage_type: 'DAILY' }) => {
         const finalActivity = status === 'A' ? 'GENERAL' : (activityType || 'GENERAL');
         const finalCropId = status === 'A' ? null : (cropId || null);
         await upsertAttendance({
@@ -1334,6 +1575,7 @@ export default function WorkersPage() {
             date: today(), status,
             activity_type: finalActivity,
             crop_id: finalCropId,
+            ...(status === 'A' ? { wage_type: 'DAILY' } : (wagePayload || { wage_type: 'DAILY' })),
         });
         // Optimistically update today_status, today_activity_type, today_crop_id
         setWorkers(prev => prev.map(w => w.id === workerId
