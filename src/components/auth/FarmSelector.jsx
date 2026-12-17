@@ -18,7 +18,7 @@ const FarmSelector = ({ onFarmSelected, onAddFarm }) => {
             } else {
                 setError(result.error || 'Failed to select farm');
             }
-        } catch (err) {
+        } catch (_err) {
             setError('An unexpected error occurred');
         } finally {
             setIsLoading(false);

@@ -469,13 +469,6 @@ const DataProvider = ({ children }) => {
         });
     };
 
-    const getWeekIdentifier = (date) => {
-        const d = new Date(date);
-        const weekStart = new Date(d);
-        weekStart.setDate(d.getDate() - 6);
-        return formatDate(weekStart);
-    };
-
     const getWeeklyTransactions = (workerId, currentDate, unsettledOnly = false) => {
         const weekStart = new Date(currentDate);
         weekStart.setDate(weekStart.getDate() - 6); // Last 7 days including today
@@ -698,7 +691,7 @@ const YieldModal = ({ isOpen, onClose, onSave, cropMaster, preselectedCrop }) =>
                 grade: ''
             });
         }
-    }, [isOpen, preselectedCrop]);
+    }, [isOpen, preselectedCrop, cropMaster, cropNames]);
 
     if (!isOpen) return null;
 
@@ -1005,12 +998,12 @@ const LoanAdjustmentModal = ({ isOpen, onClose, onSave, worker }) => {
 
 // Phase 1: ResourceModal — metadata only (no stock/price fields)
 const ResourceModal = ({ isOpen, onClose, onSave, item }) => {
-    if (!isOpen) return null;
     const [formData, setFormData] = useState({ name: '', unit: '', reorderLevel: 0 });
     useEffect(() => {
         if (item) setFormData({ name: item.name, unit: item.unit, reorderLevel: item.reorderLevel ?? 0, id: item.id });
         else setFormData({ name: '', unit: '', reorderLevel: 0 });
     }, [item, isOpen]);
+    if (!isOpen) return null;
     const handleChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
     const handleSubmit = (e) => { e.preventDefault(); onSave({ ...formData, reorderLevel: Number(formData.reorderLevel) }); };
     return (

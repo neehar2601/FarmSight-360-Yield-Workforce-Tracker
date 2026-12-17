@@ -11,7 +11,7 @@ const SPDashboard = ({ onNavigateToProfile }) => {
     const [bookings, setBookings] = useState([]);
     const [loading, setLoading] = useState(true);
     const [actionLoading, setActionLoading] = useState(null);
-    const [error, setError] = useState(null);
+    const [, setError] = useState(null);
 
     // Decline modal
     const [declineBooking, setDeclineBooking] = useState(null);

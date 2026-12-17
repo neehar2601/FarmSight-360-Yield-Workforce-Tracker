@@ -234,7 +234,7 @@ const HarvestBadge = ({ expectedDate }) => {
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 export default function DashboardPage() {
-    const { currentUser, currentFarm } = useAuth();
+    const { currentUser } = useAuth();
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const T = getThemeTokens(theme);
@@ -495,7 +495,7 @@ export default function DashboardPage() {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {activeCrops.map((crop, i) => (
+                                        {activeCrops.map((crop) => (
                                             <tr key={crop.id} style={{ borderTop: T.tableRowBorder }}>
                                                 <td style={{ padding: '10px 12px 10px 0' }}>
                                                     <p style={{ color: T.textColor, fontWeight: 600, fontSize: 13 }}>{crop.name}</p>

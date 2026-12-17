@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
-    getCrops, createCrop, updateCrop, archiveCrop,
+    getCrops, createCrop, archiveCrop,
     harvestCrop, sellCrop, segregateCrop, getCropHistory,
     plantCropFromStock, buyCropPlantingMaterial
 } from '../../utils/farmApi';
@@ -56,7 +56,7 @@ const AddCropModal = ({ farmId, onClose, onSaved }) => {
     const [unitPrice, setUnitPrice] = useState('');
     const [qtyPlantedNow, setQtyPlantedNow] = useState('');
     const [vendor, setVendor] = useState('');
-    const [matNotes, setMatNotes] = useState('');
+    const [matNotes] = useState('');
     
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
@@ -1111,7 +1111,7 @@ const PlantFromStockModal = ({ crop, onClose, onSaved }) => {
         }
 
         setSaving(true);
-        const { data, error: err } = await plantCropFromStock(crop.id, {
+        const { error: err } = await plantCropFromStock(crop.id, {
             farm_id: crop.farm_id,
             item_id: primaryItem.item_id,
             quantity,
@@ -1240,7 +1240,7 @@ const BuyPlantingMaterialModal = ({ crop, onClose, onSaved }) => {
         }
 
         setSaving(true);
-        const { data, error: err } = await buyCropPlantingMaterial(crop.id, {
+        const { error: err } = await buyCropPlantingMaterial(crop.id, {
             farm_id: crop.farm_id,
             source_type: sourceType,
             item_id: primaryItem?.item_id,

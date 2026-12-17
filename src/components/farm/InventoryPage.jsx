@@ -3,8 +3,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import {
     getInventoryCategories, createInventoryCategory,
     getInventoryItems, createInventoryItem,
-    updateInventoryItem, buyInventoryItem, sellInventoryItem,
-    useInventoryItem, getActiveCrops, getInventoryItemById,
+    buyInventoryItem, sellInventoryItem,
+    useInventoryItem as consumeInventoryItem, getActiveCrops, getInventoryItemById,
     tagInventoryTransaction, getInventoryUsages,
 } from '../../utils/farmApi';
 
@@ -231,7 +231,6 @@ const ItemDetailModal = ({ itemId, farmId, crops = [], onClose, onAction, onUpda
     const totalBought = parseFloat(s.total_bought || 0);
     const totalUsed   = parseFloat(s.total_used   || 0);
     const totalSold   = parseFloat(s.total_sold   || 0);
-    const totalOut    = totalUsed + totalSold;
     const inStock     = parseFloat(item.current_quantity);
     const totalSpent  = parseFloat(s.total_spent  || 0);
     const avgCost     = totalBought > 0 ? totalSpent / totalBought : 0;
@@ -680,7 +679,7 @@ const UseStockModal = ({ item, onClose, onSaved }) => {
             return;
         }
         setSaving(true);
-        const { data, error: err } = await useInventoryItem(item.id, { ...form, farm_id: item.farm_id });
+        const { data, error: err } = await consumeInventoryItem(item.id, { ...form, farm_id: item.farm_id });
         setSaving(false);
         if (err) { setError(err); return; }
         onSaved(data);
@@ -822,7 +821,6 @@ const UsageTrackerSection = ({
     crops,
     loading,
     onTagClick,
-    onUseClick,
 }) => {
     const [filter, setFilter] = useState('all'); // 'all' | 'untagged' | cropId
     const [searchTerm, setSearchTerm] = useState('');

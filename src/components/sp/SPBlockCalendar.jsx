@@ -4,7 +4,6 @@ import { spProviderApi } from '../../utils/spApi';
 // ── Date helpers (UTC-based so a date string never shifts with the timezone) ──
 const ymd = (d) => d.toISOString().slice(0, 10);
 const todayStr = () => new Date().toISOString().slice(0, 10); // same "today" the API uses
-const monthKey = (date) => date.slice(0, 7);
 const shiftMonth = (key, delta) => {
     const [y, m] = key.split('-').map(Number);
     return ymd(new Date(Date.UTC(y, m - 1 + delta, 1))).slice(0, 7);

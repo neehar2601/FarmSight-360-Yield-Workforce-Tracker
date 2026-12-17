@@ -249,7 +249,7 @@ export const AuthProvider = ({ children }) => {
     const deleteFarm = async (farmId, options = {}) => {
         if (!currentUser) return { success: false, error: 'No user logged in' };
 
-        const { data, error } = await apiFarmDelete(farmId, options);
+        const { error } = await apiFarmDelete(farmId, options);
         if (error) return { success: false, error };
 
         // Remove the farm from the active list in React state

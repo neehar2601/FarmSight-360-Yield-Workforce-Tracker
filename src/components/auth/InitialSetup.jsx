@@ -50,7 +50,7 @@ const InitialSetup = ({ onComplete, onSkip }) => {
             };
 
             onComplete(financialData);
-        } catch (error) {
+        } catch (_error) {
             setErrors({ general: 'Failed to save financial data' });
         } finally {
             setIsLoading(false);

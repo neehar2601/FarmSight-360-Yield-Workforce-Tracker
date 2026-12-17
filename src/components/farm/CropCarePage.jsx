@@ -10,7 +10,7 @@ import {
     createInventoryItem,
     updateInventoryItem,
     buyInventoryItem,
-    useInventoryItem,
+    useInventoryItem as consumeInventoryItem,
     createInventoryCategory,
 } from '../../utils/farmApi';
 import {
@@ -421,7 +421,7 @@ const UseInputModal = ({ item, farmId, crops = [], onClose, onSaved }) => {
         setSaving(true);
         setError('');
 
-        const { data, error: err } = await useInventoryItem(item.id, {
+        const { data, error: err } = await consumeInventoryItem(item.id, {
             farm_id: farmId,
             quantity: q,
             transaction_date: transactionDate,
@@ -823,7 +823,7 @@ export default function CropCarePage() {
     const [categories, setCategories] = useState([]);
     const [usages, setUsages] = useState([]);
     const [crops, setCrops] = useState([]);
-    const [activityBreakdown, setActivityBreakdown] = useState([]);
+    const [, setActivityBreakdown] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
 

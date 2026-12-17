@@ -3,7 +3,6 @@ import { formatRate } from '../../utils/pricing';
 
 const ProviderCard = ({ provider, onSelect, isFirst }) => {
     const {
-        id,
         name,
         type,
         location,

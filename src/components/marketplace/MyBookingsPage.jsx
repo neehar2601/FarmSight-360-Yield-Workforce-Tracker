@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { spFarmerBookingApi } from '../../utils/spApi';
 import { formatQuantity } from '../../utils/pricing';
 import FarmerInvoiceModal from './FarmerInvoiceModal';
@@ -18,7 +18,7 @@ const MyBookingsPage = () => {
     // Bill modal
     const [openInvoiceId, setOpenInvoiceId] = useState(null);
 
-    const fetchBookings = async () => {
+    const fetchBookings = useCallback(async () => {
         setLoading(true);
         setError(null);
         try {
@@ -30,11 +30,11 @@ const MyBookingsPage = () => {
         } finally {
             setLoading(false);
         }
-    };
+    }, [statusFilter]);
 
     useEffect(() => {
         fetchBookings();
-    }, [statusFilter]);
+    }, [fetchBookings]);
 
     const handleConfirmCancel = async (e) => {
         e.preventDefault();

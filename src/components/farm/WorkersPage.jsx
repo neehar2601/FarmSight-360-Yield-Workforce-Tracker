@@ -617,7 +617,7 @@ const PayoutModal = ({ worker, farmId, onClose, onPaid }) => {
 
 // ─── AllInOneWorkerCard ───────────────────────────────────────────────────────
 const AllInOneWorkerCard = ({
-    worker, farmId, crops, onMarkAttendance, onEdit, onArchive,
+    worker, farmId: _farmId, crops, onMarkAttendance, onEdit, onArchive,
     onPaySalary, onAdvance, onBonus, onSettleLoan, isFirst
 }) => {
     const [savingAtt, setSavingAtt] = useState(false);
@@ -727,8 +727,6 @@ const AllInOneWorkerCard = ({
         await onMarkAttendance(worker.id, targetStatus, activityType, cropId || null, wp);
         setSavingAtt(false);
     };
-
-    const actInfo = ACTIVITY_MAP[activityType] || ACTIVITY_MAP['GENERAL'];
 
     return (
         <div id={isFirst ? "demo-worker-card-primary" : undefined} className="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm hover:shadow-md transition-all space-y-4">
@@ -1019,22 +1017,6 @@ const CellEditPopover = ({ worker, date, cell, crops, farmId, onSaved, onClose }
         }
         setSaving(true);
         const res = await upsertAttendance(payload);
-        setSaving(false);
-        if (res?.error) {
-            setError(res.error);
-            return;
-        }
-        onSaved();
-    };
-
-    const clear = async () => {
-        // Marking absent effectively clears activity / crop
-        setSaving(true);
-        setError('');
-        const res = await upsertAttendance({
-            worker_id: worker.id, farm_id: farmId, date,
-            status: 'A', activity_type: 'GENERAL', crop_id: null,
-        });
         setSaving(false);
         if (res?.error) {
             setError(res.error);
@@ -1585,7 +1567,7 @@ export default function WorkersPage() {
         loadWorkers(true);
     };
 
-    const handleSaved = (data, isEdit) => {
+    const handleSaved = () => {
         loadWorkers(true);
         setWorkerModal(null);
     };

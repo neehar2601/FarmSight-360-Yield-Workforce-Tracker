@@ -121,7 +121,7 @@ const RegisterPage = ({ onRegisterSuccess, onNavigateToLogin }) => {
             } else {
                 setErrors({ general: result.error || 'Registration failed' });
             }
-        } catch (error) {
+        } catch (_error) {
             setErrors({ general: 'An unexpected error occurred' });
         } finally {
             setIsLoading(false);
